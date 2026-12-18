@@ -81,9 +81,8 @@ bool     keyState[NUM_KEYS]    = {false};
 bool     keyRawPrev[NUM_KEYS]  = {false};
 uint32_t keyDebounce[NUM_KEYS] = {0};
 
-bool     btnPrev       = HIGH;  // committed (debounced) button level
-bool     btnCandActive = false; // a differing level is being timed
-uint32_t btnCandSince  = 0;     // when that candidate level first appeared
+bool     btnPrev       = HIGH;
+uint32_t btnDebounce   = 0;
 uint32_t btnDownTime   = 0;
 bool     btnPanicFired = false;
 
@@ -327,42 +326,29 @@ void loop() {
 
   uint32_t now = millis();
 
-  // Mode Button (GP13 -> GND): Short press = next mode, Hold 1s = MIDI Panic.
-  // Stable-level debounce: a new level must persist for 35 ms before it
-  // commits. The old edge-timed debounce accepted a transition instantly
-  // and acted on the stale mismatch after the window, so even a 1-sample
-  // LOW glitch on the button wire became a phantom press+release and
-  // randomly advanced the mode while playing.
+  // Mode Button (GP13 -> GND): Short press = next mode, Hold 1s = MIDI Panic
   bool btnNow = digitalRead(PIN_BTN_MODE);
-  if (btnNow != btnPrev) {
-    if (!btnCandActive) {
-      btnCandActive = true;
-      btnCandSince = now;
-    } else if ((now - btnCandSince) >= 35) {
-      btnCandActive = false;
-      btnPrev = btnNow;
-      if (btnNow == LOW) {
-        btnDownTime = now;
-        btnPanicFired = false;
-      } else if (!btnPanicFired) {
-        uint8_t nextMode = (g_mode + 1) % NUM_MODES;
-        g_mode = nextMode;
-        g_chimeReq = nextMode;
+  if (btnNow != btnPrev && (now - btnDebounce) >= 35) {
+    btnDebounce = now;
+    btnPrev = btnNow;
+    if (btnNow == LOW) {
+      btnDownTime = now;
+      btnPanicFired = false;
+    } else if (!btnPanicFired) {
+      uint8_t nextMode = (g_mode + 1) % NUM_MODES;
+      g_mode = nextMode;
+      g_chimeReq = nextMode;
 
-        if (lastPitchPB != 8192) {
-          lastPitchPB = 8192;
-          sendMidiPitchBend(8192);
-        }
-        if (lastMidiCC != 0) {
-          lastMidiCC = 0;
-          sendMidiCC(1, 0);
-        }
+      if (lastPitchPB != 8192) {
+        lastPitchPB = 8192;
+        sendMidiPitchBend(8192);
+      }
+      if (lastMidiCC != 0) {
+        lastMidiCC = 0;
+        sendMidiCC(1, 0);
       }
     }
-  } else {
-    btnCandActive = false; // back at committed level: glitch/bounce rejected
-  }
-  if (btnPrev == LOW && !btnPanicFired && (now - btnDownTime) >= 1000) {
+  } else if (btnPrev == LOW && !btnPanicFired && (now - btnDownTime) >= 1000) {
     btnPanicFired = true;
     triggerPanic();
   }
