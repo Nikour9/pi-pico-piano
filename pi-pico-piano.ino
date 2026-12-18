@@ -382,10 +382,7 @@ uint32_t     meowVoiceAge[MAX_VOICES] = {0};
 PianoVoice   pianoVoices[MAX_VOICES];
 PianoRoom    pianoRoom;
 uint32_t     pianoVoiceAge[MAX_VOICES] = {0};
-PrisonerVoice prisonerVoice;
-uint8_t prisonerHeld[NUM_KEYS]  = {0};
-uint8_t prisonerStack[NUM_KEYS] = {0};
-uint8_t prisonerStackLen = 0;
+PrisonerVoice prisonerVoice;  // v2.6 owns its held-key stack internally
 int16_t  SIN_LUT[256];
 uint32_t NOTE_INC[NUM_KEYS];
 uint32_t voiceCounter  = 0;
@@ -508,9 +505,12 @@ void clearAllVoices() {
   }
   lpState = 0;
   pianoRoom.clear();
+  // v2.6: allOff() only enqueues. triggerVoice()/clearAllVoices()/process()
+  // all run sequentially on Core1 here, so drain the queue now to apply
+  // the clear immediately even when Prisoner mode is being exited (in
+  // which case process() will not be called again until re-entry).
   prisonerVoice.allOff();
-  memset(prisonerHeld, 0, sizeof(prisonerHeld));
-  prisonerStackLen = 0;
+  prisonerVoice.serviceEvents();
 }
 
 void triggerVoice(uint8_t note, bool on) {
@@ -590,26 +590,14 @@ void triggerVoice(uint8_t note, bool on) {
   }
 
   if (g_mode == MODE_PRISONER) {
-    uint8_t idx = note - BASE_MIDI;
-    if (on) {
-      if (!prisonerHeld[idx]) {
-        prisonerHeld[idx] = 1;
-        prisonerStack[prisonerStackLen++] = note;
-      }
-      prisonerVoice.noteOn(note);
-    } else {
-      prisonerHeld[idx] = 0;
-      for (uint8_t i = 0; i < prisonerStackLen; i++) {
-        if (prisonerStack[i] == note) {
-          for (uint8_t j = i + 1; j < prisonerStackLen; j++)
-            prisonerStack[j - 1] = prisonerStack[j];
-          prisonerStackLen--;
-          break;
-        }
-      }
-      if (prisonerStackLen > 0) prisonerVoice.noteOn(prisonerStack[prisonerStackLen - 1]);
-      else prisonerVoice.noteOff();
-    }
+    // v2.6 owns the held-key stack, chord allocation, legato lead and
+    // last-note fallback: forward every physical transition as-is.
+    // Never synthesize a fallback noteOn here — releasing the lead with
+    // noteOff(leadNote) makes the engine glide back to the newest held
+    // key automatically. Release uses the physical key (e.g. 84), not
+    // the remapped pitch (86 for the D6 top key).
+    if (on) prisonerVoice.noteOn(note);
+    else    prisonerVoice.noteOff(note);
     return;
   }
 
@@ -670,8 +658,12 @@ void setup1() {
   PianoVoice::begin(SAMPLE_RATE);
   pianoRoom.begin();
   PrisonerVoice::begin(SAMPLE_RATE, BASE_MIDI, NOTE_INC, NUM_KEYS);
-  prisonerVoice.setOutputGainQ15(4096); // up from header default 3072 (+2.5 dB)
-  prisonerVoice.setLoopLevelQ15(0);     // guitar-loop bed off
+  // v2.6 defaults, set explicitly per PRISONER-V26-INTEGRATION.md:
+  prisonerVoice.setPolyphony(true);       // newest key leads; earlier held keys are harmony
+  prisonerVoice.setTopKeyD6(true);        // physical C6 key (84) plays D6 (86)
+  prisonerVoice.setOutputGainQ15(4096);   // new header default (1/8 of v2)
+  prisonerVoice.setLoopMode(PrisonerVoice::LoopMode::Instrument); // lower mono-speaker bed
+  prisonerVoice.setLoopLevelQ15(32767);   // full bed level (was 0/off under v2.5.1)
 
   i2s.setBCLK(PIN_I2S_BCLK); // LRC automatically on GP27
   i2s.setDATA(PIN_I2S_DIN);
@@ -782,7 +774,9 @@ void loop1() {
 
   if (mode == MODE_PRISONER) {
     prisonerVoice.setHandQ15(g_modQ15);
-    prisonerVoice.setFreeTheremin(prisonerStackLen == 0);
+    // Engine alone decides: it activates only with no keys held and
+    // stays inhibited ~0.6 s after the final release.
+    prisonerVoice.setFreeTheremin(true);
     pianoRoom.setWetQ15(5200);          // measured tail: dark, ~16% wet
     int32_t out = pianoRoom.process(prisonerVoice.process()) + chimeSample;
     if (out > 24000) out = 24000;

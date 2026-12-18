@@ -19,8 +19,9 @@ Formerly `piano_working_002`.
 | `meow_alt_sample.h` | Meow sample data: 20,366 samples, loop 12,865–16,428, root D#5+1 cent (MIDI 75.01). Stored in SRAM (~40 KB; see note in that file) to avoid XIP flash-cache thrashing. |
 | `PianoVoice.h` | `PianoVoice` + `PianoRoom`: modal/additive upright/CP piano voice (inharmonic partials, detuned unisons, hammer noise, damper) with a mono Freeverb-style room (used by `MODE_PIANO`). |
 | `PIANO-INTEGRATION.md` | Integration notes for adding `MODE_PIANO` to the sketch (already applied; kept for tuning knobs/CPU notes). |
-| `PrisonerVoice.h` | `PrisonerVoice`: monophonic bowed lead (sine + register-dependent octave layer, vibrato/drift, legato glide, guitar-loop bed, free-theremin mode) through `PianoRoom` at a wetter setting (used by `MODE_PRISONER`). |
+| `PrisonerVoice.h` | `PrisonerVoice`: hybrid-polyphonic bowed lead (newest key glides as lead, earlier held keys are harmony; sine + register-dependent octave layer, vibrato/drift, sequenced guitar-loop bed, free-theremin mode, top-key D6 remap) through `PianoRoom` at a wetter setting (used by `MODE_PRISONER`). |
 | `PRISONER-INTEGRATION.md` | Integration notes for adding `MODE_PRISONER` to the sketch (already applied; kept for tuning knobs). |
+| `PRISONER-V26-INTEGRATION.md` | Notes for the v2.6 update (already applied: physical key forwarding, loop modes, mode-exit ownership). |
 | `board_details.md` | Board reference document, included as-is (not reviewed as part of this README). |
 
 ## Build settings (Arduino IDE 2.x, Earle Philhower `arduino-pico` core)
@@ -57,12 +58,16 @@ Onboard GP25 LED, GP23 WS2812B and GP24 USR button are **unused** by this sketch
   Organ, Saw, Bell, Piano, Prisoner, Theremin-Pitch (ToF → pitch bend, +1 octave max),
   Theremin-Mod (ToF → CC1 vibrato depth), MIDI-Quiet (speaker muted except
   chimes, ToF still sends CC1), Meow (sampled meow voice).
-- Prisoner mode: monophonic legato bowed lead (last-note priority with pitch
-  glide; ToF hand = volume/vibrato/glide expression; no keys held = free
-  theremin anchored to the last keyed note, ±12 semitones by hand height, no
-  scale snap), guitar-loop bed disabled, and `PianoRoom` at wet 5200 (Piano
-  mode resets it to 3600).
-  `PrisonerVoice.h` is v2.5.1, with sketch output gain 4096 (1/8 of v2).
+- Prisoner mode: v2.6 hybrid-polyphonic bowed lead. The sketch forwards
+  every physical key event and the voice owns the held-key stack: newest
+  key is the gliding legato lead, earlier held keys sound as harmony
+  (6 voices max, chord-compensated), releasing the lead falls back to the
+  newest held key. ToF hand = volume/vibrato/glide expression; no keys
+  held = free theremin anchored to the final lead pitch, ±12 semitones,
+  no scale snap. Physical C6 key is remapped to D6 (releases still use
+  the physical key). Sequenced guitar-loop bed in Instrument mode at
+  level 32767 (`setLoopMode`: Instrument/Track/Off), and `PianoRoom` at
+  wet 5200 (Piano mode resets it to 3600). Output gain 4096 (1/8 of v2).
 - Piano mode: fixed strike velocity 92 (the ToF hand no longer affects
   strike loudness/brightness); the hand still works as the sustain pedal
   (hand close = dampers up, with hysteresis). Piano audio bypasses the

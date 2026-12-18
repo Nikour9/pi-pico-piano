@@ -1,47 +1,38 @@
 // ============================================================================
-// PrisonerVoice.h v2.5.1 — Owlks / Prisoner instrument for RP2040
-// v2.1: hardware gain-staging fix. v2 sustained RMS ~8800 (hand close)
-// vs 2764 for the reference recording: ~10 dB too hot into a small
-// speaker, which distorted even though digital clamp rarely engaged.
-// v2.2: output 1/4 of v2 (still a bit loud at 1/3 on hardware).
-// v2.3: output 3/16 of v2 (still a bit loud at 1/4 on hardware).
-// v2.4: half of v2.3 output amplitude (3/32 of v2, -6.0 dB from v2.3).
-// v2.5: demo-fidelity fixes at the same v2.4 output level. LFO phase
-// increments now match the 16-sample control rate (vibrato was 0.49 Hz,
-// not 7.9 Hz); phrase re-attacks are hard again; attack transient is
-// restored; keyed expression is normalised to the playable hand range
-// and decoupled from the measured timbre; loop bed persists in gaps;
-// pitch extrapolation reaches D6 for anchored-theremin bends.
-// v2.5.1: loop-bed gap floor lowered to 25% and held for 4 s, then
-// faded with tau ~2 s. On the mono MT-68 speaker the v2.5 50% gap
-// floor read as a low synth hum for roughly 10 s after a key.
-// Free theremin is now anchored to the last keyed note: the hand
-// position at key release is neutral pitch, closer bends up and
-// farther bends down, +/-12 semitones by default. No scale snap,
-// so the base note is exactly the last key played.
-// Reverse-engineered from the Prisoner solo stem (41.8 s reference MP3),
-// not from theremin folklore. Measured properties of the reference:
-//   * Low register (G4-C5): sine + STRONG octave layer, H2/H1 = -4..-6 dB,
-//     H3 only -33..-40 dB, H4 -43..-50 dB. Not a saw, not a triangle.
-//   * High register (D5 up): almost pure sine. The octave layer switches
-//     off between C5 and D5 (H2 falls >16 dB within about a semitone).
-//   * Vibrato ~7.9 Hz (sideband spacing), depth ~21-30 cents peak,
-//     present almost immediately, plus slow pitch drift of +/-10-20 cents.
-//   * Phrase attacks are HARD: full level within ~10 ms with a +2..4 dB
-//     overshoot decaying over 20-40 ms. Legato changes dip <1.5 dB.
-//   * Held notes decay -2..-4 dB over 1-2.5 s. Releases fall fast
-//     (tau ~80 ms) into a low slow tail at -18..-23 dB.
-//   * Underneath is a guitar-loop bed: persistent 248.5 / 287.8 / 335.6 Hz
-//     tones (B3/D4/E4-ish) plus their octaves, amplitude undulating with
-//     a ~5.23 s period, only ~5.5 dB below the melody in phrase gaps.
-//   * Almost no energy above 2 kHz, no audible bow/breath noise.
-// Composer Andrew Prahlow: Moog + haunted slide guitar + guitar loop.
-// Interface mirrors MeowAltVoice / PianoVoice. Monophonic, legato.
-//   Keys = pitch + gate. VL53L0X hand = expression: closer hand swells
-//   volume, deepens vibrato, and lengthens glide (75 ms -> 300 ms) so the
-//   slow E5->D5 slide is playable. No keys = free theremin anchored
-//   to the last keyed note (see v2.2 note above).
-// Fixed-point audio path; float only in begin().
+// PrisonerVoice.h v2.6 — polyphonic Owlks / Prisoner instrument for RP2040
+//
+// v2.6 changes from GitHub v2.5:
+//   * True polyphony, hybrid style: newest key is the gliding lead;
+//     earlier keys still held become harmony voices. Six keyed voices
+//     maximum (1 lead + 5 harmony), so chords work without losing the
+//     legato slide, last-note fallback, or anchored free theremin.
+//   * Sequenced 5.23 s guitar-loop bed: 335.6 Hz early only, 287.8 Hz
+//     enters after about 1.3 s, 248.5 Hz swells/dips, weak 396.5 Hz,
+//     and much weaker octave partials.
+//   * Loop modes: Instrument (default, lower bed for mono speaker),
+//     Track (stem-faithful persistent bed), Off.
+//   * Duration-based smooth glide; hand position controls glide rate
+//     continuously, so moving closer during a slide slows it.
+//   * Shorter phrase attack: +45% transient decaying in about 11 ms,
+//     +30 cents pitch overshoot settling in about 18 ms.
+//   * Phrase pitch offset/sag, vibrato depth 18..26 cents, vibrato AM.
+//   * Harmonic corrections: B4/D5 octave lower; low H3 lower except C5.
+//   * Default output gain 4096 (small increase from v2.5's 3072), with
+//     chord compensation so stacked voices do not simply sum.
+//   * Prisoner-only top-key remap enabled by default: physical C6 (84)
+//     plays D6 (86). Call setTopKeyD6(false) for chromatic C6.
+//
+// Interface change: forward every physical key event:
+//     if (on) prisonerVoice.noteOn(note);
+//     else    prisonerVoice.noteOff(note);
+// Do not maintain a monophonic stack or re-noteOn() the fallback key.
+// Release the physical key (84), not midiNote (86 for the remapped top key).
+// The old no-argument noteOff() remains as release-all compatibility.
+//
+// Note events are queued for the audio core. Use one producer core for
+// noteOn/noteOff/allOff and call process() from the audio core.
+// Fixed-point audio path; float only in begin(). Tuned for 44.1 kHz and
+// a 16-sample control block.
 // ============================================================================
 #pragma once
 #include <stdint.h>
@@ -50,193 +41,178 @@
 
 class PrisonerVoice {
 public:
-  bool    active   = false;
-  bool    gate     = false;
-  uint8_t midiNote = 0;
+  enum class LoopMode : uint8_t { Track = 0, Instrument = 1, Off = 2 };
+  static constexpr int MAX_VOICES = 6;
+
+  volatile bool active = false;
+  volatile bool gate = false;
+  volatile uint8_t midiNote = 0;
 
   static void begin(uint32_t sampleRate, uint8_t baseMidi,
                     const uint32_t *noteIncs, uint8_t numKeys) {
-    sampleRate_ = sampleRate;
+    if (!noteIncs || numKeys == 0) return;
+    sampleRate_ = sampleRate ? sampleRate : 44100;
     baseMidi_ = baseMidi;
     numKeys_ = (numKeys > 49) ? 49 : numKeys;
     for (uint8_t i = 0; i < numKeys_; i++) noteInc_[i] = noteIncs[i];
     for (int i = 0; i < 1024; i++) {
-      sineLut_[i] = (int16_t)(sinf((float)i * 6.28318530718f / 1024.0f) * 32767.0f);
+      sineLut_[i] = (int16_t)(sinf((float)i * 6.28318530718f / 1024.0f) *
+                              32767.0f);
     }
     for (int i = 0; i < 256; i++) {
-      semitoneFrac_[i] = (uint32_t)(powf(2.0f, (float)i / 3072.0f) * 65536.0f);
+      semitoneFrac_[i] =
+          (uint32_t)(powf(2.0f, (float)i / 3072.0f) * 65536.0f);
     }
-    // Guitar-loop bed frequencies measured in phrase gaps.
-    static const float loopFreq[6] = {248.5f, 287.8f, 335.6f, 496.6f, 575.9f, 671.4f};
-    for (int i = 0; i < 6; i++) {
-      loopInc_[i] = (uint32_t)((double)loopFreq[i] * 4294967296.0 / (double)sampleRate);
-    }
-  }
-
-  void noteOn(uint8_t note) {
-    // A press after all keys were released is a phrase attack, even if
-    // the release tail is still active. A press while another key is
-    // held (including last-note fallback) remains legato.
-    bool phraseAttack = !gate;
-    bool wasActive = active;
-    midiNote = note;
-    lastKeyNote_ = note;
-    hasLastKey_ = true;
-    loopArmed_ = true;
-    loopIdleBlocks_ = 0;
-    freeActive_ = false;
-    freeAnchorValid_ = false;   // recaptured at next key release
-    gate = true;
-    targetPitchQ16_ = (int32_t)note << 16;
-    if (!wasActive || phraseAttack) {
-      active = true;
-      // Attacks land on pitch, often a touch sharp, then settle.
-      currentPitchQ16_ = targetPitchQ16_ + 786;    // +12 cents
-      if (!wasActive) envQ15_ = 0;
-      else if (envQ15_ > 6000) envQ15_ = 6000;     // replace tail, no click blast
-      transientQ15_ = 7200;                        // +22% overshoot, ~30 ms
-      sustainQ15_ = 32767;
-      vibratoOnsetQ15_ = 13107;                    // vibrato already 40% there
-      if (!wasActive) {
-        phase_ = 0; octavePhase_ = 0; detunePhase_ = 0;
-        lp1_ = 0; lp2_ = 0;
-      }
-    } else {
-      envQ15_ = (envQ15_ * 30146) >> 15;           // legato dip to 92%
-      if (sustainQ15_ < 29000) sustainQ15_ = 29000;
+    // Integer cycles per 5.23 s loop: phase-coherent at the seam.
+    static const float loopFreq[7] = {248.566f, 287.763f, 335.564f,
+                                      396.558f, 496.558f, 575.908f,
+                                      671.319f};
+    for (int i = 0; i < 7; i++) {
+      loopInc_[i] = (uint32_t)((double)loopFreq[i] * 4294967296.0 /
+                               (double)sampleRate_);
     }
   }
 
-  void noteOff() {
-    if (gate) {
-      // Anchor the free theremin to this note and to wherever the
-      // hand is right now: that hand position becomes neutral pitch.
-      // Neutral is clamped to the theremin activation threshold, so
-      // releasing with hand absent means the base note sounds as the
-      // hand first crosses the threshold, then bends up from there.
-      freeBasePitchQ16_ = (int32_t)lastKeyNote_ << 16;
-      freeNeutralHandQ15_ = handSmoothQ15_;
-      if (freeNeutralHandQ15_ < 10000) freeNeutralHandQ15_ = 10000;
-      if (freeNeutralHandQ15_ > 32767) freeNeutralHandQ15_ = 32767;
-      freeAnchorValid_ = true;
-    }
-    gate = false;
-  }
-  void allOff() {
-    gate = false; active = false; envQ15_ = 0; loopEnvQ15_ = 0;
-    loopArmed_ = false;
-    loopIdleBlocks_ = 0;
-    freeActive_ = false; freeAnchorValid_ = false;
-    // lastKeyNote_ is kept: re-entering the mode still remembers it.
-  }
+  bool noteOn(uint8_t note) { return enqueue(0, note); }
+  bool noteOff(uint8_t note) { return enqueue(1, note); }
+  bool noteOff() { return enqueue(3, 0); }
+  bool allOff() { return enqueue(2, 0); }
+  // Drain events without rendering; call from audio core after allOff()
+  // on mode exit if process() will stop being called.
+  void serviceEvents() { drainEvents(); }
 
-  void setHandQ15(uint16_t norm) { handQ15_ = norm; }
+  void setHandQ15(uint16_t norm) {
+    handQ15_ = norm > 32767 ? 32767 : norm;
+  }
   void setFreeTheremin(bool enabled) { freeEnabled_ = enabled; }
-  // Output gain. Default 3072 = 3/32 of v2 level (see header note).
-  // 6144 = v2.3, 8192 = v2.2, 10923 = v2.1, 32767 = v2.
-  void setOutputGainQ15(uint16_t gain) { outputGainQ15_ = gain; }
-  // Free-theremin bend range each way from the last keyed note.
+  void setOutputGainQ15(uint16_t gain) {
+    outputGainQ15_ = gain > 32767 ? 32767 : gain;
+  }
   void setFreeThereminRangeSemitones(uint8_t semis) {
     if (semis > 24) semis = 24;
     freeRangeQ16_ = (int32_t)semis << 16;
   }
-  // Guitar-loop bed level, 0 = off. Default full (as measured).
-  void setLoopLevelQ15(uint16_t level) { loopLevelQ15_ = level; }
+  void setLoopLevelQ15(uint16_t level) {
+    loopLevelQ15_ = level > 32767 ? 32767 : level;
+  }
+  void setLoopMode(LoopMode mode) { loopMode_ = mode; }
+  LoopMode loopMode() const { return loopMode_; }
+  void setPolyphony(bool enabled) { polyphony_ = enabled; }
+  bool polyphony() const { return polyphony_; }
+  void setTopKeyD6(bool enabled) { topKeyD6_ = enabled; }
+  bool topKeyD6() const { return topKeyD6_; }
+  int heldCount() const { return heldCount_; }
 
   int32_t process() {
+    drainEvents();
     if (++blockCounter_ >= 16) {
       blockCounter_ = 0;
       updateControl();
     }
-    if (!active && loopEnvQ15_ < 100) return 0;
-
-    int32_t sum = 0;
-    if (active) {
-      phase_ += inc_;
-      // Octave layer: +3.4 cents, only ~1/3 of the fundamental's vibrato
-      // (its energy stays concentrated in the reference spectrum).
-      octavePhase_ += (incBase_ << 1) + (incBase_ >> 8) +
-                      (uint32_t)((((int32_t)inc_ - (int32_t)incBase_) * 2) / 3);
-      detunePhase_ += inc_ - (inc_ >> 8);          // faint second layer, -3.4c
-      sum += (sineAt(phase_)          * ampFund_)   >> 15;
-      sum += (sineAt(octavePhase_)    * ampOctave_) >> 15;
-      sum += (sineAt(phase_ * 3u)     * ampH3_)     >> 15;
-      sum += (sineAt(phase_ * 4u)     * ampH4_)     >> 15;
-      sum += (sineAt(detunePhase_)    * 800)        >> 15;
-      if (noiseGain_ > 20) {
-        noiseState_ ^= noiseState_ << 13;
-        noiseState_ ^= noiseState_ >> 17;
-        noiseState_ ^= noiseState_ << 5;
-        int32_t white = (int32_t)(noiseState_ >> 16) - 32768;
-        noiseLp_ += (white - noiseLp_) >> 5;
-        sum += (noiseLp_ * noiseGain_) >> 15;
-      }
-      // No saturation: the reference has almost no H3/H5 to explain.
-      lp1_ += ((sum - lp1_) * filterAlphaQ15_) >> 15;
-      lp2_ += ((lp1_ - lp2_) * filterAlphaQ15_) >> 15;
-      int32_t gain = envQ15_ + ((envQ15_ * transientQ15_) >> 15);
-      sum = (lp2_ * gain) >> 15;
-      sum = (sum * sustainQ15_) >> 15;
+    int32_t voiceSum = 0;
+    for (int i = 0; i < MAX_VOICES; i++) {
+      if (voices_[i].active) voiceSum += renderVoice(voices_[i], i == 0);
     }
+    voiceSum = (int32_t)(((int64_t)voiceSum * chordCompQ15_) >> 15);
 
-    // Guitar-loop bed: six measured tones, slow 5.23 s undulation.
-    if (loopEnvQ15_ > 60) {
-      static const int32_t loopAmp[6] = {4800, 4400, 2700, 1900, 1250, 900};
+    int32_t loopSum = 0;
+    if (loopMode_ != LoopMode::Off && loopEnvQ15_ > 60) {
+      static const int32_t loopAmp[7] = {7000, 5000, 3600, 800,
+                                         600,  350,  500};
       int32_t loop = 0;
-      for (int i = 0; i < 6; i++) {
+      for (int i = 0; i < 7; i++) {
         loopPhase_[i] += loopInc_[i];
-        int32_t am = 26870 + ((sineAt(loopLfoPhase_ + (uint32_t)i * 715827882u) * 5900) >> 15);
-        int32_t a = (loopAmp[i] * am) >> 15;
-        loop += (sineAt(loopPhase_[i]) * a) >> 15;
+        int32_t a = (loopAmp[i] * loopGainQ15_[i]) >> 15;
+        if (a) loop += (sineAt(loopPhase_[i]) * a) >> 15;
       }
-      sum += (loop * loopEnvQ15_) >> 15;
+      loopSum = (loop * loopEnvQ15_) >> 15;
     }
-    int32_t out = (sum * 3) >> 2;
-    return (out * outputGainQ15_) >> 15;
+    int32_t out = ((voiceSum + loopSum) * 3) >> 2;
+    return (int32_t)(((int64_t)out * outputGainQ15_) >> 15);
   }
 
 private:
-  int32_t  currentPitchQ16_ = 69 << 16;
-  int32_t  targetPitchQ16_  = 69 << 16;
-  uint32_t inc_ = 0;
-  uint32_t incBase_ = 0;   // pitch without vibrato, for octave layer
-  uint32_t phase_ = 0, octavePhase_ = 0, detunePhase_ = 0;
-  uint32_t vibratoPhase_ = 0, driftPhase_ = 0, drift2Phase_ = 0, loopLfoPhase_ = 0;
-  uint32_t loopPhase_[6] = {0, 0, 0, 0, 0, 0};
-  int32_t  vibratoOnsetQ15_ = 0;
-  int32_t  envQ15_ = 0, transientQ15_ = 0, sustainQ15_ = 32767;
-  int32_t  loopEnvQ15_ = 0;
-  bool     loopArmed_ = false;
-  int32_t  loopIdleBlocks_ = 0;
-  uint16_t loopLevelQ15_ = 32767;
-  uint16_t outputGainQ15_ = 3072;    // 3/32 of v2: half of v2.3
-  int32_t  ampFund_ = 15500, ampOctave_ = 8000, ampH3_ = 250, ampH4_ = 80;
-  int32_t  lp1_ = 0, lp2_ = 0;
-  int32_t  filterAlphaQ15_ = 15000;
-  uint16_t handQ15_ = 0;
-  int32_t  handSmoothQ15_ = 0;
-  bool     freeEnabled_ = false;
-  bool     freeActive_ = false;
-  int16_t  freeInhibit_ = 0;
-  uint8_t  lastKeyNote_ = 69;        // A4 until a key is played
-  bool     hasLastKey_ = false;
-  bool     freeAnchorValid_ = false;
-  int32_t  freeBasePitchQ16_ = 69 << 16;
-  int32_t  freeNeutralHandQ15_ = 10000;
-  int32_t  freeRangeQ16_ = 12 << 16;
-  uint8_t  blockCounter_ = 0;
-  uint32_t noiseState_ = 0x2545F491u;
-  int32_t  noiseLp_ = 0;
-  int32_t  noiseGain_ = 0;
+  struct Voice {
+    bool active = false;
+    bool gate = false;
+    uint8_t key = 0;
+    int32_t currentPitchQ16 = 69 << 16;
+    int32_t targetPitchQ16 = 69 << 16;
+    uint32_t inc = 0, incBase = 0;
+    uint32_t phase = 0, octavePhase = 0, detunePhase = 0;
+    int32_t envQ15 = 0, transientQ15 = 0, sustainQ15 = 32767;
+    int32_t vibratoOnsetQ15 = 0, attackPitchQ16 = 0;
+    int32_t phraseOffsetQ16 = 0, phraseOffsetTargetQ16 = 0;
+    uint8_t fastAttackTicks = 0;
+    int32_t ampOctave = 8000, ampH3 = 200, ampH4 = 80;
+    int32_t lp1 = 0, lp2 = 0;
+    int32_t gainNowQ15 = 0, gainStepQ15 = 0;
+    int32_t gainScaleQ15 = 32767, gainScaleTargetQ15 = 32767;
+    int32_t noiseLp = 0;
+    uint32_t noiseState = 0x2545F491u;
+    uint32_t ageTicks = 0;
+  };
+  struct Event { uint8_t type; uint8_t note; };
+
+  Voice voices_[MAX_VOICES];
+  uint8_t held_[49] = {0};
+  volatile uint8_t heldCount_ = 0;
+  int16_t leadKey_ = -1;
+  uint8_t lastKeyNote_ = 69, lastPitchNote_ = 69;
+  Event queue_[64];
+  volatile uint8_t queueHead_ = 0, queueTail_ = 0;
+
+  volatile uint16_t handQ15_ = 0;
+  int32_t handSmoothQ15_ = 0, exprQ15_ = 0;
+  volatile bool freeEnabled_ = false;
+  bool freeActive_ = false;
+  int16_t freeInhibit_ = 0;
+  bool freeAnchorValid_ = false;
+  int32_t freeBasePitchQ16_ = 69 << 16;
+  int32_t freeNeutralHandQ15_ = 10000;
+  volatile int32_t freeRangeQ16_ = 12 << 16;
+
+  volatile bool polyphony_ = true;
+  volatile bool topKeyD6_ = true;
+  volatile uint16_t outputGainQ15_ = 4096;
+  int32_t chordCompQ15_ = 32767;
+
+  bool glideActive_ = false, glideSnap_ = false;
+  int32_t glideStartQ16_ = 69 << 16, glideDeltaQ16_ = 0;
+  int32_t glideM0Q16_ = 0;
+  uint32_t glideUQ24_ = 0, glideStepQ24_ = 0;
+  int32_t glideVelQ16PerTick_ = 0;
+
+  uint32_t vibratoPhase_ = 0, driftPhase_ = 0, drift2Phase_ = 0;
+  int32_t filterAlphaQ15_ = 15000, noiseGain_ = 0;
+  uint8_t phraseCounter_ = 0;
+  uint32_t tick_ = 0, lastNoteOnTick_ = 0;
+  uint8_t blockCounter_ = 0;
+
+  volatile LoopMode loopMode_ = LoopMode::Instrument;
+  bool loopArmed_ = false;
+  volatile uint16_t loopLevelQ15_ = 32767;
+  int32_t loopEnvQ15_ = 0;
+  uint32_t loopTick_ = 0, loopIdleTicks_ = 0;
+  uint32_t loopPhase_[7] = {0, 0, 0, 0, 0, 0, 0};
+  int32_t loopGainQ15_[7] = {0, 0, 0, 0, 0, 0, 0};
 
   static inline uint32_t sampleRate_ = 44100;
-  static inline uint8_t  baseMidi_ = 36;
-  static inline uint8_t  numKeys_ = 49;
+  static inline uint8_t baseMidi_ = 36, numKeys_ = 49;
   static inline uint32_t noteInc_[49];
   static inline uint32_t semitoneFrac_[256];
-  static inline uint32_t loopInc_[6];
-  static inline int16_t  sineLut_[1024];
+  static inline uint32_t loopInc_[7];
+  static inline int16_t sineLut_[1024];
 
+  static int32_t clamp32(int32_t x, int32_t lo, int32_t hi) {
+    return x < lo ? lo : (x > hi ? hi : x);
+  }
+  static int32_t abs32(int32_t x) { return x < 0 ? -x : x; }
+  static int32_t roundedStep(int32_t diff, int32_t coeffQ15) {
+    int32_t step = (int32_t)(((int64_t)diff * coeffQ15) >> 15);
+    if (step == 0 && diff != 0) step = diff > 0 ? 1 : -1;
+    return step;
+  }
   static int32_t sineAt(uint32_t phase) {
     uint32_t idx = phase >> 22;
     uint32_t frac = (phase >> 14) & 0xFF;
@@ -245,43 +221,382 @@ private:
     return s0 + (((s1 - s0) * (int32_t)frac) >> 8);
   }
 
-  uint32_t pitchToInc(int32_t pitchQ16) const {
-    int32_t note = pitchQ16 >> 16;
-    int32_t topNote = (int32_t)baseMidi_ + numKeys_ - 1;
-    int32_t idx = note - baseMidi_;
-    if (idx < 0) idx = 0;
-    if (idx > numKeys_ - 1) idx = numKeys_ - 1;
-    uint32_t frac = (uint32_t)(pitchQ16 >> 8) & 0xFF;
-    uint64_t inc = ((uint64_t)noteInc_[idx] * semitoneFrac_[frac]) >> 16;
-    // Extrapolate beyond the keybed so anchored bends can reach D6
-    // (two semitones above the C6 top key) instead of clamping to C6.
-    while (note > topNote) { inc = (inc * 69433u) >> 16; note--; }
-    while (note < baseMidi_) { inc = (inc * 61858u) >> 16; note++; }
-    return (uint32_t)inc;
+  bool enqueue(uint8_t type, uint8_t note) {
+    uint8_t head = queueHead_;
+    uint8_t next = (uint8_t)((head + 1) & 63);
+    uint8_t used = (uint8_t)((head - queueTail_) & 63);
+    if (next == queueTail_) return false;
+    if (type == 0 && used >= 56) return false;  // reserve release slots
+    if (type == 1 && used >= 62) return false;  // reserve all-off slot
+    queue_[head].type = type;
+    queue_[head].note = note;
+#if defined(__arm__) || defined(__ARM_ARCH)
+    __asm volatile("dmb" ::: "memory");
+#endif
+    queueHead_ = next;
+    return true;
+  }
+  void drainEvents() {
+    uint8_t head = queueHead_;
+#if defined(__arm__) || defined(__ARM_ARCH)
+    __asm volatile("dmb" ::: "memory");
+#endif
+    while (queueTail_ != head) {
+      Event e = queue_[queueTail_];
+      queueTail_ = (uint8_t)((queueTail_ + 1) & 63);
+      if (e.type == 0) handleNoteOn(e.note);
+      else if (e.type == 1) handleNoteOff(e.note);
+      else if (e.type == 2) handleAllOff();
+      else if (e.type == 3) releaseAllHeld();
+    }
   }
 
-  static int32_t nearestElegyNoteQ16(int32_t pitchQ16) {
-    static const int8_t scale[7] = {9, 11, 0, 2, 4, 5, 7};  // A natural minor
-    int32_t note = (pitchQ16 + 32768) >> 16;
-    int32_t best = note, bestDist = 100;
-    for (int32_t cand = note - 2; cand <= note + 2; cand++) {
-      int32_t pc = ((cand % 12) + 12) % 12;
-      for (int i = 0; i < 7; i++) {
-        if (pc == scale[i]) {
-          int32_t dist = cand > note ? cand - note : note - cand;
-          if (dist < bestDist) { bestDist = dist; best = cand; }
+  bool validKey(uint8_t note) const {
+    return note >= baseMidi_ && note < baseMidi_ + numKeys_;
+  }
+  uint8_t mappedPitch(uint8_t key) const {
+    if (topKeyD6_ && key == (uint8_t)(baseMidi_ + numKeys_ - 1))
+      return (uint8_t)(key + 2);
+    return key;
+  }
+  bool isHeld(uint8_t key) const {
+    int n = heldCount_;
+    for (int i = 0; i < n; i++) if (held_[i] == key) return true;
+    return false;
+  }
+  void addHeld(uint8_t key) {
+    if (heldCount_ < 49 && !isHeld(key)) held_[heldCount_++] = key;
+  }
+  void removeHeld(uint8_t key) {
+    int n = heldCount_;
+    for (int i = 0; i < n; i++) {
+      if (held_[i] == key) {
+        for (int j = i + 1; j < n; j++) held_[j - 1] = held_[j];
+        heldCount_ = (uint8_t)(n - 1);
+        return;
+      }
+    }
+  }
+
+  Voice *findHarmony(uint8_t key, bool gatedOnly) {
+    for (int i = 1; i < MAX_VOICES; i++) {
+      Voice &v = voices_[i];
+      if (v.active && v.key == key && (!gatedOnly || v.gate)) return &v;
+    }
+    return nullptr;
+  }
+  void allocateHarmony(uint8_t key) {
+    if (!polyphony_ || key == leadKey_) return;
+    Voice *v = findHarmony(key, false);
+    if (!v) {
+      for (int i = 1; i < MAX_VOICES; i++)
+        if (!voices_[i].active) { v = &voices_[i]; break; }
+    }
+    if (!v) {
+      int32_t lowest = 0x7fffffff;
+      for (int i = 1; i < MAX_VOICES; i++) {
+        if (!voices_[i].gate && voices_[i].envQ15 < lowest) {
+          lowest = voices_[i].envQ15;
+          v = &voices_[i];
         }
       }
     }
-    return best << 16;
+    if (!v) return;
+    bool reuse = v->active && v->key == key;
+    Voice &lead = voices_[0];
+    v->active = true;
+    v->gate = true;
+    v->key = key;
+    v->targetPitchQ16 = (int32_t)mappedPitch(key) << 16;
+    v->currentPitchQ16 = v->targetPitchQ16;
+    if (!reuse) {
+      // Continue the old lead note seamlessly, then fade harmony in as
+      // the lead glides away; this avoids a phase-reset doubling click.
+      v->phase = lead.phase;
+      v->octavePhase = lead.octavePhase;
+      v->detunePhase = lead.detunePhase;
+      v->lp1 = lead.lp1;
+      v->lp2 = lead.lp2;
+      v->gainNowQ15 = 0;
+      v->gainStepQ15 = 0;
+      v->gainScaleQ15 = 0;
+      v->envQ15 = lead.active ? ((lead.envQ15 * 30146) >> 15) : 0;
+      v->sustainQ15 = lead.sustainQ15;
+      v->vibratoOnsetQ15 = lead.vibratoOnsetQ15;
+      int32_t offsetCents = (int32_t)((key * 37u) % 17u) - 8;
+      v->phraseOffsetQ16 = offsetCents * 655;
+      v->phraseOffsetTargetQ16 = (offsetCents - 5) * 655;
+    } else if (lead.active) {
+      int32_t leadEnv = (lead.envQ15 * 30146) >> 15;
+      if (v->envQ15 < leadEnv) v->envQ15 = leadEnv;
+    }
+    v->transientQ15 = 0;
+    v->attackPitchQ16 = 0;
+    v->fastAttackTicks = 0;
+    v->gainScaleTargetQ15 = 27000;  // harmony at 82% of lead
+    v->ageTicks = 0;
+  }
+  void ensureHarmonyVoices() {
+    uint64_t desiredMask = 0;
+    int want = 0;
+    int n = heldCount_;
+    for (int i = n - 1; i >= 0 && want < MAX_VOICES - 1; i--) {
+      uint8_t key = held_[i];
+      if (key == leadKey_) continue;
+      desiredMask |= 1ull << (key - baseMidi_);
+      want++;
+    }
+    for (int i = 1; i < MAX_VOICES; i++) {
+      Voice &v = voices_[i];
+      bool desired = v.key >= baseMidi_ && v.key < baseMidi_ + 49 &&
+                     ((desiredMask >> (v.key - baseMidi_)) & 1ull);
+      if (v.gate && (!polyphony_ || !desired)) v.gate = false;
+    }
+    if (!polyphony_ || leadKey_ < 0) return;
+    int gated = 1;
+    for (int i = 1; i < MAX_VOICES; i++) if (voices_[i].gate) gated++;
+    for (int i = n - 1; i >= 0 && gated < MAX_VOICES; i--) {
+      uint8_t key = held_[i];
+      if (key == leadKey_ || findHarmony(key, true)) continue;
+      allocateHarmony(key);
+      if (findHarmony(key, true)) gated++;
+    }
   }
 
-  // Measured octave-layer ratio (Q15) vs pitch: strong below C5,
-  // cliff between C5 and D5, near-sine above.
+  int32_t glideDurationMs(int32_t deltaQ16, bool chordSnap) const {
+    if (chordSnap) return 35;
+    int32_t baseMs = 110 + ((exprQ15_ * 340) >> 15);  // 110..450 ms
+    int32_t capped = abs32(deltaQ16);
+    if (capped > (5 << 16)) capped = 5 << 16;
+    int32_t factorQ15 = 29491 + ((capped * 1966) >> 16);
+    return clamp32((baseMs * factorQ15) >> 15, 90, 500);
+  }
+  void startGlide(int32_t targetQ16, bool chordSnap) {
+    Voice &lead = voices_[0];
+    lead.targetPitchQ16 = targetQ16;
+    glideStartQ16_ = lead.currentPitchQ16;
+    glideDeltaQ16_ = targetQ16 - glideStartQ16_;
+    glideSnap_ = chordSnap;
+    if (abs32(glideDeltaQ16_) < 3277) {
+      lead.currentPitchQ16 = targetQ16;
+      glideActive_ = false;
+      glideVelQ16PerTick_ = 0;
+      return;
+    }
+    int32_t durationMs = glideDurationMs(glideDeltaQ16_, chordSnap);
+    uint32_t ticks = (uint32_t)((durationMs * 441 + 159) / 160);
+    if (ticks < 1) ticks = 1;
+    glideStepQ24_ = ((1u << 24) + ticks - 1) / ticks;
+    glideUQ24_ = 0;
+    int64_t m0 = (int64_t)glideVelQ16PerTick_ * (int64_t)ticks;
+    int64_t lo, hi;
+    if (glideDeltaQ16_ > 0) {
+      lo = -(int64_t)glideDeltaQ16_;
+      hi = ((int64_t)glideDeltaQ16_ * 5) / 2;
+    } else {
+      lo = ((int64_t)glideDeltaQ16_ * 5) / 2;
+      hi = -(int64_t)glideDeltaQ16_;
+    }
+    if (m0 < lo) m0 = lo;
+    if (m0 > hi) m0 = hi;
+    glideM0Q16_ = (int32_t)m0;
+    glideActive_ = true;
+  }
+  void updateGlide() {
+    Voice &lead = voices_[0];
+    if (!glideActive_) { glideVelQ16PerTick_ = 0; return; }
+    if (!glideSnap_) {
+      int32_t durationMs = glideDurationMs(glideDeltaQ16_, false);
+      uint32_t ticks = (uint32_t)((durationMs * 441 + 159) / 160);
+      if (ticks < 1) ticks = 1;
+      glideStepQ24_ = (1u << 24) / ticks;
+    }
+    glideUQ24_ += glideStepQ24_;
+    if (glideUQ24_ >= (1u << 24)) {
+      lead.currentPitchQ16 = lead.targetPitchQ16;
+      glideVelQ16PerTick_ = 0;
+      glideActive_ = false;
+      return;
+    }
+    int32_t u = (int32_t)(glideUQ24_ >> 9);
+    int32_t u2 = (u * u) >> 15;
+    int32_t u3 = (u2 * u) >> 15;
+    lead.currentPitchQ16 = glideStartQ16_ +
+      (int32_t)(((int64_t)glideDeltaQ16_ * (3 * u2 - 2 * u3)) >> 15) +
+      (int32_t)(((int64_t)glideM0Q16_ * (u3 - 2 * u2 + u)) >> 15);
+    int32_t deriv =
+      (int32_t)(((int64_t)glideDeltaQ16_ * (6 * u - 6 * u2)) >> 15) +
+      (int32_t)(((int64_t)glideM0Q16_ * (3 * u2 - 4 * u + 32768)) >> 15);
+    glideVelQ16PerTick_ = (int32_t)(((int64_t)deriv * glideStepQ24_) >> 24);
+  }
+
+  void armLoop() {
+    if (loopArmed_) return;
+    loopArmed_ = true;
+    loopTick_ = 0;
+    loopIdleTicks_ = 0;
+    loopEnvQ15_ = 0;
+    memset(loopPhase_, 0, sizeof(loopPhase_));
+    memset(loopGainQ15_, 0, sizeof(loopGainQ15_));
+  }
+
+  void handleNoteOn(uint8_t note) {
+    if (!validKey(note) || isHeld(note)) return;
+    bool wasAnyHeld = heldCount_ > 0;
+    int16_t prevLeadKey = leadKey_;
+    addHeld(note);
+    lastKeyNote_ = note;
+    lastPitchNote_ = mappedPitch(note);
+    armLoop();
+    freeActive_ = false;
+    freeAnchorValid_ = false;
+    leadKey_ = note;
+    midiNote = lastPitchNote_;
+    Voice &lead = voices_[0];
+    int32_t target = (int32_t)lastPitchNote_ << 16;
+    if (!wasAnyHeld) {
+      bool wasActive = lead.active;
+      lead.active = true;
+      lead.gate = true;
+      lead.key = note;
+      lead.currentPitchQ16 = target;
+      lead.targetPitchQ16 = target;
+      glideActive_ = false;
+      glideVelQ16PerTick_ = 0;
+      if (!wasActive) {
+        lead.envQ15 = 0;
+        lead.phase = lead.octavePhase = lead.detunePhase = 0;
+        lead.lp1 = lead.lp2 = 0;
+        lead.gainNowQ15 = lead.gainStepQ15 = 0;
+      } else if (lead.envQ15 > 6000) {
+        lead.envQ15 = 6000;
+      }
+      lead.attackPitchQ16 = 19661;  // +30 cents
+      lead.transientQ15 = 14746;    // +45%
+      lead.fastAttackTicks = 12;
+      lead.sustainQ15 = 32767;
+      lead.vibratoOnsetQ15 = 13107;
+      static const int8_t offsets[8] = {-12, -6, 0, 8, -16, 4, -10, 12};
+      int32_t offset = offsets[phraseCounter_++ & 7];
+      lead.phraseOffsetQ16 = offset * 655;
+      lead.phraseOffsetTargetQ16 = clamp32(offset - 10, -24, 8) * 655;
+    } else {
+      if (prevLeadKey >= 0 && prevLeadKey != note &&
+          isHeld((uint8_t)prevLeadKey)) {
+        allocateHarmony((uint8_t)prevLeadKey);
+      }
+      lead.active = true;
+      lead.gate = true;
+      lead.key = note;
+      lead.envQ15 = (lead.envQ15 * 30146) >> 15;
+      if (lead.sustainQ15 < 29000) lead.sustainQ15 = 29000;
+      if (lead.transientQ15 < 1800) lead.transientQ15 = 1800;
+      lead.attackPitchQ16 = 2620;  // +4 cents articulation
+      bool chordSnap = (tick_ - lastNoteOnTick_ <= 96);  // about 35 ms
+      startGlide(target, chordSnap);
+    }
+    lastNoteOnTick_ = tick_;
+    ensureHarmonyVoices();
+    gate = true;
+    active = true;
+  }
+
+  void anchorFreeTheremin() {
+    freeBasePitchQ16_ = (int32_t)lastPitchNote_ << 16;
+    freeNeutralHandQ15_ = clamp32(handSmoothQ15_, 10000, 32767);
+    freeAnchorValid_ = true;
+    freeInhibit_ = 1650;
+  }
+  void handleNoteOff(uint8_t note) {
+    if (!validKey(note) || !isHeld(note)) return;
+    removeHeld(note);
+    if (note != leadKey_) {
+      Voice *v = findHarmony(note, false);
+      if (v) v->gate = false;
+      ensureHarmonyVoices();
+      return;
+    }
+    if (heldCount_ > 0) {
+      uint8_t newLead = held_[heldCount_ - 1];
+      leadKey_ = newLead;
+      lastKeyNote_ = newLead;
+      lastPitchNote_ = mappedPitch(newLead);
+      midiNote = lastPitchNote_;
+      Voice *dup = findHarmony(newLead, false);
+      if (dup) {
+        dup->gate = false;
+        dup->envQ15 = 0;
+        dup->transientQ15 = 0;
+        dup->gainScaleTargetQ15 = 0;
+      }
+      Voice &lead = voices_[0];
+      lead.key = newLead;
+      lead.gate = true;
+      lead.active = true;
+      lead.envQ15 = (lead.envQ15 * 30146) >> 15;
+      if (lead.sustainQ15 < 29000) lead.sustainQ15 = 29000;
+      if (lead.transientQ15 < 1800) lead.transientQ15 = 1800;
+      lead.attackPitchQ16 = 2620;
+      startGlide((int32_t)lastPitchNote_ << 16, false);
+      ensureHarmonyVoices();
+    } else {
+      leadKey_ = -1;
+      voices_[0].gate = false;
+      for (int i = 1; i < MAX_VOICES; i++) voices_[i].gate = false;
+      anchorFreeTheremin();
+      loopIdleTicks_ = 0;
+      gate = false;
+    }
+  }
+  void releaseAllHeld() {
+    heldCount_ = 0;
+    leadKey_ = -1;
+    for (int i = 0; i < MAX_VOICES; i++) voices_[i].gate = false;
+    anchorFreeTheremin();
+    loopIdleTicks_ = 0;
+    gate = false;
+  }
+  void handleAllOff() {
+    heldCount_ = 0;
+    leadKey_ = -1;
+    for (int i = 0; i < MAX_VOICES; i++) {
+      voices_[i].active = false;
+      voices_[i].gate = false;
+      voices_[i].envQ15 = 0;
+      voices_[i].gainNowQ15 = 0;
+      voices_[i].gainStepQ15 = 0;
+    }
+    glideActive_ = false;
+    glideVelQ16PerTick_ = 0;
+    freeActive_ = false;
+    freeAnchorValid_ = false;
+    loopArmed_ = false;
+    loopEnvQ15_ = 0;
+    loopTick_ = 0;
+    loopIdleTicks_ = 0;
+    memset(loopGainQ15_, 0, sizeof(loopGainQ15_));
+    chordCompQ15_ = 32767;
+    gate = false;
+    active = false;
+  }
+
+  uint32_t pitchToInc(int32_t pitchQ16) const {
+    int32_t note = pitchQ16 >> 16;
+    int32_t topNote = (int32_t)baseMidi_ + numKeys_ - 1;
+    note = clamp32(note, (int32_t)baseMidi_ - 12, topNote + 13);
+    int32_t idx = clamp32(note - baseMidi_, 0, numKeys_ - 1);
+    uint32_t frac = (uint32_t)(pitchQ16 >> 8) & 0xFF;
+    uint64_t inc = ((uint64_t)noteInc_[idx] * semitoneFrac_[frac]) >> 16;
+    int32_t n = note;
+    while (n > topNote) { inc = (inc * 69433u) >> 16; n--; }
+    while (n < baseMidi_) { inc = (inc * 61858u) >> 16; n++; }
+    return (uint32_t)inc;
+  }
+
   static int32_t octaveRatioQ15(int32_t pitchQ16) {
     static const int16_t pts[11][2] = {
-      {36, 21500}, {60, 22000}, {67, 22000}, {69, 21500}, {71, 16500},
-      {72, 17500}, {73, 6000},  {74, 2100},  {76, 2850},  {79, 800},
+      {36, 21500}, {60, 22000}, {67, 22000}, {69, 21500}, {71, 13000},
+      {72, 17500}, {73, 5200},  {74, 1500},  {76, 2850},  {79, 800},
       {84, 1100}
     };
     int32_t note = pitchQ16 >> 16;
@@ -290,166 +605,266 @@ private:
       if (note < pts[i][0]) {
         int32_t span = pts[i][0] - pts[i - 1][0];
         int32_t fracQ16 = pitchQ16 - ((int32_t)pts[i - 1][0] << 16);
-        int32_t totalQ16 = span << 16;
         return pts[i - 1][1] +
-               (int32_t)(((int64_t)(pts[i][1] - pts[i - 1][1]) * fracQ16) / totalQ16);
+          (int32_t)(((int64_t)(pts[i][1] - pts[i - 1][1]) * fracQ16) /
+                    (span << 16));
       }
     }
     return pts[10][1];
   }
 
-  void updateControl() {
-    handSmoothQ15_ += ((int32_t)handQ15_ - handSmoothQ15_) >> 5;
-    int32_t hand = handSmoothQ15_;
-    // Keyed expression normalised to the playable sensor range.
-    // With the sketch's 60..420 mm map, hand 8000 is about 332 mm and
-    // 26000 is about 135 mm. Raw hand still drives theremin pitch.
-    int32_t expr;
-    if (hand <= 8000) expr = 0;
-    else if (hand >= 26000) expr = 32767;
-    else expr = (int32_t)(((int64_t)(hand - 8000) * 32767) / 18000);
+  void updateLoop(bool sounding) {
+    if (loopArmed_ && loopMode_ != LoopMode::Off) {
+      static const uint16_t segMs[16] = {
+        0, 60, 160, 1180, 1330, 1480, 2250, 2350,
+        2450, 2550, 2720, 3400, 4550, 4880, 5100, 5230
+      };
+      // 248.5, 287.8, 335.6, 396.5, 496.6, 575.9, 671.4 Hz
+      static const int32_t gain[16][7] = {
+        {14745,     0,     0,     0,  7209,     0,     0},
+        {15073,     0, 23592,     0,  7864,     0, 27852},
+        {15728,     0, 32767,     0,  8847,     0, 13762},
+        {19660,     0, 30801,     0, 13107,     0,  3277},
+        {20971, 22282, 22282,  5898, 14745,  3932,  1311},
+        {22282, 32767,   983, 11468, 16384,  7209,     0},
+        {26214, 32767,     0, 25558, 21626, 19005,     0},
+        {25558, 31456,     0, 22937, 19660, 16384,     0},
+        { 4587, 30146,     0, 20316,  3277,  9175,     0},
+        {26869, 32767,     0, 26214, 22937, 13107,     0},
+        {29490, 32767,     0, 28835, 26214, 16384,     0},
+        {32767, 32767,     0, 32767, 32767, 23592,     0},
+        {32112, 32112,     0, 26869, 30801, 15728,     0},
+        {31456, 26869,  0, 12451, 29490,  5243,     0},
+        {30146, 14745,     0,  2621, 28180,   983,     0},
+        {14745,     0,     0,     0,  7209,     0,     0}
+      };
+      int32_t ms = (int32_t)((loopTick_ * 16000u) / 44100u);
+      int seg = 0;
+      while (seg < 14 && ms >= segMs[seg + 1]) seg++;
+      int32_t span = segMs[seg + 1] - segMs[seg];
+      int32_t frac = span > 0 ? ((ms - segMs[seg]) * 32767) / span : 0;
+      for (int i = 0; i < 7; i++) {
+        loopGainQ15_[i] = gain[seg][i] +
+          (int32_t)(((int64_t)(gain[seg + 1][i] - gain[seg][i]) * frac) >> 15);
+      }
+      if (++loopTick_ >= 14415) loopTick_ = 0;
+    }
+    if (sounding) loopIdleTicks_ = 0;
+    else if (loopIdleTicks_ < 0xFFFFFFFFu) loopIdleTicks_++;
 
-    int32_t gainTarget;
-    bool sounding;
-    if (gate) {
+    int32_t target = 0;
+    if (loopArmed_ && loopMode_ == LoopMode::Track) {
+      int32_t scale = sounding ? (24576 + ((exprQ15_ * 2048) >> 15)) : 24576;
+      target = (scale * loopLevelQ15_) >> 15;
+    } else if (loopArmed_ && loopMode_ == LoopMode::Instrument) {
+      int32_t scale = sounding ? (16384 + ((exprQ15_ * 4096) >> 15))
+                               : (loopIdleTicks_ <= 6064 ? 5120 : 0);
+      target = (scale * loopLevelQ15_) >> 15;
+    }
+    int32_t coeff = (loopMode_ == LoopMode::Off || loopLevelQ15_ == 0)
+                        ? 198
+                        : (target > loopEnvQ15_ ? 91 : 15);
+    loopEnvQ15_ += roundedStep(target - loopEnvQ15_, coeff);
+    if (target == 0 && loopEnvQ15_ < 60) loopEnvQ15_ = 0;
+  }
+
+  void updateVoice(Voice &v, bool isLead, int32_t gainTarget,
+                   bool sounding, int32_t vibCents, int32_t driftCents,
+                   int32_t amQ15) {
+    if (!v.active) return;
+    v.ageTicks++;
+    int32_t nominal = isLead ? v.currentPitchQ16 : v.targetPitchQ16;
+    v.inc = pitchToInc(nominal + v.attackPitchQ16 + v.phraseOffsetQ16 +
+                       (vibCents + driftCents) * 655);
+    v.incBase = pitchToInc(nominal + v.attackPitchQ16 + v.phraseOffsetQ16 +
+                           driftCents * 655);
+    if (gainTarget > v.envQ15) {
+      int32_t coeff = (isLead && freeActive_) ? 120
+                      : (isLead && v.fastAttackTicks > 0) ? 8192
+                      : isLead ? 2200 : 1800;
+      v.envQ15 += roundedStep(gainTarget - v.envQ15, coeff);
+    } else {
+      v.envQ15 += roundedStep(gainTarget - v.envQ15,
+                              v.envQ15 > 3000 ? 148 : 18);
+    }
+    if (v.fastAttackTicks > 0) v.fastAttackTicks--;
+    v.transientQ15 = (v.transientQ15 * 31708) >> 15;
+    v.attackPitchQ16 = (v.attackPitchQ16 * 32112) >> 15;
+    if (abs32(v.attackPitchQ16) < 164) v.attackPitchQ16 = 0;
+    if (sounding) {
+      v.sustainQ15 += roundedStep(23593 - v.sustainQ15, 8);
+      if (v.vibratoOnsetQ15 < 32767) {
+        v.vibratoOnsetQ15 += 99;
+        if (v.vibratoOnsetQ15 > 32767) v.vibratoOnsetQ15 = 32767;
+      }
+    }
+    v.phraseOffsetQ16 +=
+        roundedStep(v.phraseOffsetTargetQ16 - v.phraseOffsetQ16, 10);
+    int32_t ratio = octaveRatioQ15(nominal);
+    ratio = (ratio * (31457 + ((exprQ15_ * 2621) >> 15))) >> 15;
+    v.ampOctave = (15500 * ratio) >> 15;
+    int32_t note = nominal >> 16;
+    v.ampH3 = note < 69 ? 200 : note < 72 ? 220 : note == 72 ? 280
+              : note < 79 ? 150 : 40;
+    v.ampH4 = note < 73 ? 90 : note < 79 ? 50 : 15;
+
+    if (isLead) v.gainScaleQ15 = 32767;
+    else v.gainScaleQ15 +=
+             roundedStep(v.gainScaleTargetQ15 - v.gainScaleQ15, 180);
+    int32_t desired = v.envQ15 + ((v.envQ15 * v.transientQ15) >> 15);
+    desired = (desired * v.sustainQ15) >> 15;
+    desired = (desired * amQ15) >> 15;
+    desired = (desired * v.gainScaleQ15) >> 15;
+    v.gainStepQ15 = (desired - v.gainNowQ15) / 16;
+    if (!sounding && v.envQ15 < 100) {
+      v.active = false;
+      v.envQ15 = 0;
+      v.gainNowQ15 = 0;
+      v.gainStepQ15 = 0;
+    }
+  }
+
+  void updateControl() {
+    tick_++;
+    int32_t handDiff = (int32_t)handQ15_ - handSmoothQ15_;
+    handSmoothQ15_ += handDiff >> 5;
+    if (handDiff > 0 && (handDiff >> 5) == 0 &&
+        handSmoothQ15_ < handQ15_) handSmoothQ15_++;
+    int32_t hand = handSmoothQ15_;
+    exprQ15_ = hand <= 8000 ? 0 : hand >= 26000 ? 32767
+               : (int32_t)(((int64_t)(hand - 8000) * 32767) / 18000);
+
+    Voice &lead = voices_[0];
+    if (heldCount_ > 0) ensureHarmonyVoices();
+    int32_t leadGainTarget = 0;
+    bool leadSounding = false;
+    if (heldCount_ > 0) {
       freeActive_ = false;
-      freeInhibit_ = 1650;   // ~0.6 s before free theremin may take over
-      sounding = true;
-      gainTarget = 23593 + ((expr * 6554) >> 15);    // 72% .. 92%
+      freeInhibit_ = 1650;
+      leadSounding = true;
+      leadGainTarget = 23593 + ((exprQ15_ * 6554) >> 15);
+      updateGlide();
     } else if (freeEnabled_ && freeInhibit_ == 0 &&
                (hand > 10000 || (freeActive_ && hand > 2500))) {
-      // Hysteresis: starts at hand 10000 (~310 mm), keeps sounding
-      // down to 2500 (~393 mm) so downward bends can fade out.
       if (!freeAnchorValid_) {
-        freeBasePitchQ16_ = (int32_t)lastKeyNote_ << 16;
+        freeBasePitchQ16_ = (int32_t)lastPitchNote_ << 16;
         freeNeutralHandQ15_ = 10000;
         freeAnchorValid_ = true;
       }
       if (!freeActive_) {
         freeActive_ = true;
-        if (!active) {
-          active = true;
-          envQ15_ = 0;
-          transientQ15_ = 0;
-          sustainQ15_ = 32767;
-          vibratoOnsetQ15_ = 13107;
-          currentPitchQ16_ = freeBasePitchQ16_;
+        lead.key = lastKeyNote_;
+        midiNote = lastPitchNote_;
+        if (!lead.active || lead.envQ15 < 100) {
+          lead.active = true;
+          lead.envQ15 = 0;
+          lead.transientQ15 = 0;
+          lead.sustainQ15 = 32767;
+          lead.vibratoOnsetQ15 = 13107;
+          lead.currentPitchQ16 = freeBasePitchQ16_;
+          lead.phraseOffsetQ16 = 0;
+          lead.phraseOffsetTargetQ16 = 0;
         }
-        // If the release tail is still sounding, keep its envelope
-        // and pitch: the theremin continues the keyed note instead
-        // of retriggering it.
       }
-      sounding = true;
-      // Bend around the last keyed note. Hand at the neutral
-      // position (where it was at key release) = base note exactly.
-      // Closest hand = +range, hand fully away = -range. The two
-      // sides are scaled separately so both extremes are reachable
-      // wherever neutral was captured.
+      leadSounding = true;
       int32_t delta = hand - freeNeutralHandQ15_;
-      int32_t bendQ16;
-      if (delta >= 0) {
-        int32_t denom = 32767 - freeNeutralHandQ15_;
-        if (denom < 1) denom = 1;
-        bendQ16 = (int32_t)(((int64_t)delta * freeRangeQ16_) / denom);
-      } else {
-        int32_t denom = freeNeutralHandQ15_;
-        if (denom < 1) denom = 1;
-        bendQ16 = (int32_t)(((int64_t)delta * freeRangeQ16_) / denom);
-      }
-      targetPitchQ16_ = freeBasePitchQ16_ + bendQ16;
-      int32_t minPitch = (int32_t)baseMidi_ << 16;
-      int32_t maxPitch = (int32_t)(baseMidi_ + numKeys_ + 1) << 16;  // D6 cap
-      if (targetPitchQ16_ < minPitch) targetPitchQ16_ = minPitch;
-      if (targetPitchQ16_ > maxPitch) targetPitchQ16_ = maxPitch;
-      // Softer than keyed playing, fades as the hand withdraws.
-      gainTarget = 4000 + (int32_t)(((int64_t)(hand - 2500) * 18000) / 30267);
-      if (gainTarget < 0) gainTarget = 0;
-      if (gainTarget > 22000) gainTarget = 22000;
+      int32_t denom = delta >= 0 ? 32767 - freeNeutralHandQ15_
+                                 : freeNeutralHandQ15_;
+      if (denom < 1) denom = 1;
+      int32_t bend =
+          (int32_t)(((int64_t)delta * freeRangeQ16_) / denom);
+      lead.targetPitchQ16 = clamp32(
+          freeBasePitchQ16_ + bend, (int32_t)baseMidi_ << 16,
+          (int32_t)(baseMidi_ + numKeys_ + 1) << 16);
+      glideActive_ = false;
+      int32_t step =
+          roundedStep(lead.targetPitchQ16 - lead.currentPitchQ16, 198);
+      lead.currentPitchQ16 += step;
+      glideVelQ16PerTick_ = step;
+      leadGainTarget = clamp32(
+          4000 + (int32_t)(((int64_t)(hand - 2500) * 18000) / 30267),
+          0, 22000);
     } else {
       freeActive_ = false;
       if (freeInhibit_ > 0) freeInhibit_--;
-      sounding = false;
-      gainTarget = 0;
+      if (glideActive_) updateGlide();
     }
 
-    // Glide: hand closer = slower slide. 75 ms (absent) .. 300 ms (close).
-    int32_t diff = targetPitchQ16_ - currentPitchQ16_;
-    int32_t glideCoeff;
-    if (freeActive_) {
-      glideCoeff = 198;                              // tau ~60 ms
-    } else {
-      int32_t tauMs = 60 + ((expr * 240) >> 15);     // 60 .. 300 ms
-      glideCoeff = 11890 / tauMs;                    // per-block Q15 coeff
-    }
-    currentPitchQ16_ += (int32_t)(((int64_t)diff * glideCoeff) >> 15);
+    vibratoPhase_ += 12304000u;
+    driftPhase_ += 171200u;
+    drift2Phase_ += 67200u;
+    int32_t depthCents = 18 + ((exprQ15_ * 8) >> 15);
+    int32_t leadVib = (sineAt(vibratoPhase_) * depthCents) >> 15;
+    leadVib = (leadVib * lead.vibratoOnsetQ15) >> 15;
+    int32_t driftCents = ((sineAt(driftPhase_) * 8) >> 15) +
+                         ((sineAt(drift2Phase_) * 5) >> 15);
+    int32_t amQ15 = 32767 +
+        ((sineAt(vibratoPhase_ + 0x40000000u) * 1400) >> 15);
+    filterAlphaQ15_ = 15000 + ((exprQ15_ * 4000) >> 15);
 
-    // Vibrato 7.9 Hz, depth 18..34 cents, fast onset; plus slow drift.
-    // updateControl() runs every 16 samples, so these increments are
-    // 16x the per-sample values. (v2.4 omitted the 16x: vibrato ran
-    // at 0.49 Hz and the loop undulation period was 84 s.)
-    vibratoPhase_ += 12304000u;                      // 7.9 Hz at 44.1 kHz
-    driftPhase_   += 171200u;                        // 0.11 Hz
-    drift2Phase_  += 67200u;                         // 0.043 Hz
-    loopLfoPhase_ += 297600u;                        // 0.191 Hz = 5.23 s loop
-    if (sounding && vibratoOnsetQ15_ < 32767) {
-      vibratoOnsetQ15_ += 99;                        // full in ~120 ms
-      if (vibratoOnsetQ15_ > 32767) vibratoOnsetQ15_ = 32767;
+    int32_t keyedGainTarget = 23593 + ((exprQ15_ * 6554) >> 15);
+    updateVoice(lead, true, leadGainTarget, leadSounding, leadVib,
+                driftCents, amQ15);
+    for (int i = 1; i < MAX_VOICES; i++) {
+      Voice &v = voices_[i];
+      if (!v.active) continue;
+      int32_t vib = (sineAt(vibratoPhase_ +
+                            (uint32_t)v.key * 715827882u) *
+                     depthCents) >> 15;
+      vib = (vib * v.vibratoOnsetQ15) >> 15;
+      vib = (vib * 22938) >> 15;
+      updateVoice(v, false, v.gate ? keyedGainTarget : 0, v.gate, vib,
+                  driftCents, amQ15);
     }
-    int32_t depthCents = 21 + ((expr * 9) >> 15);    // measured 21..30 cents
-    int32_t vibCents = (sineAt(vibratoPhase_) * depthCents) >> 15;
-    vibCents = (vibCents * vibratoOnsetQ15_) >> 15;
-    int32_t driftCents = ((sineAt(driftPhase_) * 11) >> 15) +
-                         ((sineAt(drift2Phase_) * 6) >> 15);
-    int32_t pitchQ16 = currentPitchQ16_ + (vibCents + driftCents) * 655;
-    inc_ = pitchToInc(pitchQ16);
-    incBase_ = pitchToInc(currentPitchQ16_ + driftCents * 655);
 
-    // Envelope: hard keyed attack, slow theremin swell, two-stage
-    // release, sustain decay, transient.
-    if (gainTarget > envQ15_) {
-      int32_t attackCoeff = freeActive_ ? 120 : 2838;  // tau ~100 ms / 4 ms
-      envQ15_ += (int32_t)(((int64_t)(gainTarget - envQ15_) * attackCoeff) >> 15);
-    } else {
-      int32_t coeff = (envQ15_ > 3000) ? 148 : 18;  // tau 80 ms, then 650 ms tail
-      envQ15_ += (int32_t)(((int64_t)(gainTarget - envQ15_) * coeff) >> 15);
-    }
-    transientQ15_ -= transientQ15_ >> 6;             // ~23 ms decay
-    if (sounding) {
-      sustainQ15_ += (int32_t)(((int64_t)(23593 - sustainQ15_) * 8) >> 15); // ->72%, tau 1.5 s
-    }
-    if (!sounding && envQ15_ < 100) { active = false; envQ15_ = 0; }
-
-    // Loop bed persists through phrase gaps, as in the reference.
-    // While sounding it sits at 75..100% by expression. In gaps it
-    // settles to a 25% floor for 4 s, then fades to silence so it
-    // does not read as a constant low hum on the mono speaker. It is
-    // armed by the first key press and cleared by allOff()/mode exit.
-    if (sounding) loopIdleBlocks_ = 0;
-    else if (loopIdleBlocks_ < 30000) loopIdleBlocks_++;
-    int32_t loopTarget = 0;
-    if (loopArmed_ && (sounding || loopIdleBlocks_ < 11025)) {
-      int32_t loopScale = sounding ? (24576 + ((expr * 8191) >> 15)) : 8192;
-      loopTarget = (int32_t)(((int64_t)loopLevelQ15_ * loopScale) >> 15);
-    }
-    int32_t loopCoeff = (loopTarget > loopEnvQ15_) ? 30 : 6;
-    int32_t loopDiff = loopTarget - loopEnvQ15_;
-    int64_t loopStep = (int64_t)loopDiff * loopCoeff;
-    loopStep += (loopStep >= 0) ? 16384 : -16384;  // avoid fixed-point stall
-    loopEnvQ15_ += (int32_t)(loopStep >> 15);
-
-    // Harmonic amps from measured register curve.
-    int32_t ratio = octaveRatioQ15(currentPitchQ16_);
-    ratio = (ratio * (31457 + ((expr * 2621) >> 15))) >> 15;  // expr: 96%..104%
-    ampOctave_ = (ampFund_ * ratio) >> 15;
-    int32_t note = currentPitchQ16_ >> 16;
-    ampH3_ = (note < 73) ? 280 : (note < 79) ? 150 : 40;
-    ampH4_ = (note < 73) ? 90 : (note < 79) ? 50 : 15;
-    filterAlphaQ15_ = 15000 + ((expr * 4000) >> 15); // mostly transparent
-
-    // Noise: reference has essentially none. Keep a whisper for slide feel.
-    int32_t slideSpeed = diff < 0 ? -diff : diff;
-    int32_t noise = 60 + (slideSpeed >> 11);
+    int32_t noise = 60 + (abs32(glideVelQ16PerTick_) >> 1);
     if (noise > 300) noise = 300;
-    noiseGain_ = sounding ? noise : 0;
+    noiseGain_ = leadSounding ? noise : 0;
+
+    int soundingVoices = 0;
+    for (int i = 0; i < MAX_VOICES; i++) {
+      if (voices_[i].gate ||
+          (voices_[i].active && voices_[i].envQ15 > 8000))
+        soundingVoices++;
+    }
+    if (freeActive_ && soundingVoices < 1) soundingVoices = 1;
+    if (soundingVoices > 4) soundingVoices = 4;
+    static const int32_t comp[5] = {32767, 32767, 23170, 18919, 16384};
+    chordCompQ15_ += roundedStep(comp[soundingVoices] - chordCompQ15_, 256);
+
+    updateLoop(heldCount_ > 0 || freeActive_);
+    gate = heldCount_ > 0 || freeActive_;
+    active = loopEnvQ15_ >= 100;
+    for (int i = 0; i < MAX_VOICES; i++)
+      if (voices_[i].active) active = true;
+  }
+
+  int32_t renderVoice(Voice &v, bool isLead) {
+    v.phase += v.inc;
+    v.octavePhase += (v.incBase << 1) + (v.incBase >> 8) +
+        (uint32_t)((((int32_t)v.inc - (int32_t)v.incBase) * 2) / 3);
+    int32_t sum = (sineAt(v.phase) * 15500) >> 15;
+    sum += (sineAt(v.octavePhase) * v.ampOctave) >> 15;
+    sum += (sineAt(v.phase * 3u) * v.ampH3) >> 15;
+    if (isLead) {
+      v.detunePhase += v.inc - (v.inc >> 8);  // about -6.8 cents
+      sum += (sineAt(v.phase * 4u) * v.ampH4) >> 15;
+      sum += (sineAt(v.detunePhase) * 800) >> 15;
+      if (noiseGain_ > 20) {
+        uint32_t x = v.noiseState;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        v.noiseState = x;
+        int32_t white = (int32_t)(x >> 16) - 32768;
+        v.noiseLp += (white - v.noiseLp) >> 5;
+        sum += (v.noiseLp * noiseGain_) >> 15;
+      }
+    }
+    v.lp1 += ((sum - v.lp1) * filterAlphaQ15_) >> 15;
+    v.lp2 += ((v.lp1 - v.lp2) * filterAlphaQ15_) >> 15;
+    int32_t out = (v.lp2 * v.gainNowQ15) >> 15;
+    v.gainNowQ15 += v.gainStepQ15;
+    return out;
   }
 };
