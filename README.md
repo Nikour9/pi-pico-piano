@@ -61,7 +61,7 @@ Onboard GP25 LED, GP23 WS2812B and GP24 USR button are **unused** by this sketch
   glide; ToF hand = volume/vibrato/glide expression; no keys held = free
   theremin anchored to the last keyed note, ±12 semitones by hand height, no
   scale snap), with a guitar-loop bed and `PianoRoom` at wet 3000 (Piano mode
-  resets it to 3600). `PrisonerVoice.h` is v2.4: output defaults to 3/32 of v2 level.
+  resets it to 3600). `PrisonerVoice.h` is v2.5 (same 3/32 output level; LFO rates fixed to the 16-sample control rate, loop bed persists in gaps, bends reach D6).
 - Piano mode: fixed strike velocity 92 (the ToF hand no longer affects
   strike loudness/brightness); the hand still works as the sustain pedal
   (hand close = dampers up, with hysteresis). Piano audio bypasses the
