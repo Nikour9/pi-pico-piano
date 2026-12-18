@@ -781,7 +781,7 @@ void loop1() {
   if (mode == MODE_PRISONER) {
     prisonerVoice.setHandQ15(g_modQ15);
     prisonerVoice.setFreeTheremin(prisonerStackLen == 0);
-    pianoRoom.setWetQ15(3000);          // v2.1 gain staging (was 5200)
+    pianoRoom.setWetQ15(5200);          // measured tail: dark, ~16% wet
     int32_t out = pianoRoom.process(prisonerVoice.process()) + chimeSample;
     if (out > 24000) out = 24000;
     if (out < -24000) out = -24000;
