@@ -81,8 +81,9 @@ bool     keyState[NUM_KEYS]    = {false};
 bool     keyRawPrev[NUM_KEYS]  = {false};
 uint32_t keyDebounce[NUM_KEYS] = {0};
 
-bool     btnPrev       = HIGH;
-uint32_t btnDebounce   = 0;
+bool     btnPrev       = HIGH;  // committed (debounced) button level
+bool     btnCandActive = false; // a differing level is being timed
+uint32_t btnCandSince  = 0;     // when that candidate level first appeared
 uint32_t btnDownTime   = 0;
 bool     btnPanicFired = false;
 
@@ -326,29 +327,45 @@ void loop() {
 
   uint32_t now = millis();
 
-  // Mode Button (GP13 -> GND): Short press = next mode, Hold 1s = MIDI Panic
+  // Mode Button (GP13 -> GND): Short press = next mode, Hold 1s = MIDI Panic.
+  // Stable-level debounce: a new level must persist for 35 ms before it
+  // commits, so glitch pulses on the button wire cannot become phantom
+  // press+release mode switches (the old edge-timed debounce acted on the
+  // stale mismatch after its window, so even a 1-sample LOW glitch
+  // switched the mode). Panic additionally requires the raw level to stay
+  // LOW continuously for 1 s: any HIGH sample restarts the hold timer, so
+  // contact chatter cannot accumulate into a panic / clear-all-voices.
   bool btnNow = digitalRead(PIN_BTN_MODE);
-  if (btnNow != btnPrev && (now - btnDebounce) >= 35) {
-    btnDebounce = now;
-    btnPrev = btnNow;
-    if (btnNow == LOW) {
-      btnDownTime = now;
-      btnPanicFired = false;
-    } else if (!btnPanicFired) {
-      uint8_t nextMode = (g_mode + 1) % NUM_MODES;
-      g_mode = nextMode;
-      g_chimeReq = nextMode;
+  if (btnNow != btnPrev) {
+    if (!btnCandActive) {
+      btnCandActive = true;
+      btnCandSince = now;
+    } else if ((now - btnCandSince) >= 35) {
+      btnCandActive = false;
+      btnPrev = btnNow;
+      if (btnNow == LOW) {
+        btnDownTime = now;
+        btnPanicFired = false;
+      } else if (!btnPanicFired) {
+        uint8_t nextMode = (g_mode + 1) % NUM_MODES;
+        g_mode = nextMode;
+        g_chimeReq = nextMode;
 
-      if (lastPitchPB != 8192) {
-        lastPitchPB = 8192;
-        sendMidiPitchBend(8192);
-      }
-      if (lastMidiCC != 0) {
-        lastMidiCC = 0;
-        sendMidiCC(1, 0);
+        if (lastPitchPB != 8192) {
+          lastPitchPB = 8192;
+          sendMidiPitchBend(8192);
+        }
+        if (lastMidiCC != 0) {
+          lastMidiCC = 0;
+          sendMidiCC(1, 0);
+        }
       }
     }
-  } else if (btnPrev == LOW && !btnPanicFired && (now - btnDownTime) >= 1000) {
+  } else {
+    btnCandActive = false;
+  }
+  if (btnNow == HIGH && btnPrev == LOW) btnDownTime = now; // not a continuous hold
+  if (btnPrev == LOW && btnNow == LOW && !btnPanicFired && (now - btnDownTime) >= 1000) {
     btnPanicFired = true;
     triggerPanic();
   }
