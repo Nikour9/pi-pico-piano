@@ -1,5 +1,5 @@
 // ============================================================================
-// PrisonerVoice.h v2.5 — Owlks / Prisoner instrument for RP2040
+// PrisonerVoice.h v2.5.1 — Owlks / Prisoner instrument for RP2040
 // v2.1: hardware gain-staging fix. v2 sustained RMS ~8800 (hand close)
 // vs 2764 for the reference recording: ~10 dB too hot into a small
 // speaker, which distorted even though digital clamp rarely engaged.
@@ -12,6 +12,9 @@
 // restored; keyed expression is normalised to the playable hand range
 // and decoupled from the measured timbre; loop bed persists in gaps;
 // pitch extrapolation reaches D6 for anchored-theremin bends.
+// v2.5.1: loop-bed gap floor lowered to 25% and held for 4 s, then
+// faded with tau ~2 s. On the mono MT-68 speaker the v2.5 50% gap
+// floor read as a low synth hum for roughly 10 s after a key.
 // Free theremin is now anchored to the last keyed note: the hand
 // position at key release is neutral pitch, closer bends up and
 // farther bends down, +/-12 semitones by default. No scale snap,
@@ -417,18 +420,22 @@ private:
     if (!sounding && envQ15_ < 100) { active = false; envQ15_ = 0; }
 
     // Loop bed persists through phrase gaps, as in the reference.
-    // While sounding it sits at 75..100% by expression; in gaps it
-    // settles to a 50% floor instead of decaying to silence. It is
+    // While sounding it sits at 75..100% by expression. In gaps it
+    // settles to a 25% floor for 4 s, then fades to silence so it
+    // does not read as a constant low hum on the mono speaker. It is
     // armed by the first key press and cleared by allOff()/mode exit.
     if (sounding) loopIdleBlocks_ = 0;
     else if (loopIdleBlocks_ < 30000) loopIdleBlocks_++;
     int32_t loopTarget = 0;
-    if (loopArmed_ && (sounding || loopIdleBlocks_ < 22050)) {  // 8 s gap floor
-      int32_t loopScale = sounding ? (24576 + ((expr * 8191) >> 15)) : 16384;
+    if (loopArmed_ && (sounding || loopIdleBlocks_ < 11025)) {
+      int32_t loopScale = sounding ? (24576 + ((expr * 8191) >> 15)) : 8192;
       loopTarget = (int32_t)(((int64_t)loopLevelQ15_ * loopScale) >> 15);
     }
-    int32_t loopCoeff = (loopTarget > loopEnvQ15_) ? 30 : 3;
-    loopEnvQ15_ += (int32_t)(((int64_t)(loopTarget - loopEnvQ15_) * loopCoeff) >> 15);
+    int32_t loopCoeff = (loopTarget > loopEnvQ15_) ? 30 : 6;
+    int32_t loopDiff = loopTarget - loopEnvQ15_;
+    int64_t loopStep = (int64_t)loopDiff * loopCoeff;
+    loopStep += (loopStep >= 0) ? 16384 : -16384;  // avoid fixed-point stall
+    loopEnvQ15_ += (int32_t)(loopStep >> 15);
 
     // Harmonic amps from measured register curve.
     int32_t ratio = octaveRatioQ15(currentPitchQ16_);
