@@ -1,5 +1,9 @@
 // ============================================================================
-// PrisonerVoice.h v2 — Owlks / Prisoner instrument for RP2040
+// PrisonerVoice.h v2.1 — Owlks / Prisoner instrument for RP2040
+// v2.1: hardware gain-staging fix. v2 sustained RMS ~8800 (hand close)
+// vs 2764 for the reference recording: ~10 dB too hot into a small
+// speaker, which distorted even though digital clamp rarely engaged.
+// Output now defaults to 1/3 of v2. Loop bed scales with expression.
 // Reverse-engineered from the Prisoner solo stem (41.8 s reference MP3),
 // not from theremin folklore. Measured properties of the reference:
 //   * Low register (G4-C5): sine + STRONG octave layer, H2/H1 = -4..-6 dB,
@@ -62,7 +66,7 @@ public:
       // Attacks land on pitch, often a touch sharp, then settle.
       currentPitchQ16_ = targetPitchQ16_ + 786;    // +12 cents
       envQ15_ = 0;
-      transientQ15_ = 7200;                        // +22% overshoot, ~30 ms
+      transientQ15_ = 3600;                        // +11% overshoot, ~30 ms
       sustainQ15_ = 32767;
       vibratoOnsetQ15_ = 13107;                    // vibrato already 40% there
       phase_ = 0; octavePhase_ = 0; detunePhase_ = 0;
@@ -78,6 +82,9 @@ public:
 
   void setHandQ15(uint16_t norm) { handQ15_ = norm; }
   void setFreeTheremin(bool enabled) { freeEnabled_ = enabled; }
+  // Output gain. Default 10923 = 1/3 of v2 level (see header note).
+  // 16384 = half of v2, 32767 = original v2 level.
+  void setOutputGainQ15(uint16_t gain) { outputGainQ15_ = gain; }
   // Guitar-loop bed level, 0 = off. Default full (as measured).
   void setLoopLevelQ15(uint16_t level) { loopLevelQ15_ = level; }
 
@@ -129,7 +136,8 @@ public:
       }
       sum += (loop * loopEnvQ15_) >> 15;
     }
-    return (sum * 3) >> 2;   // headroom for octave + loop peaks
+    int32_t out = (sum * 3) >> 2;
+    return (out * outputGainQ15_) >> 15;
   }
 
 private:
@@ -144,6 +152,7 @@ private:
   int32_t  envQ15_ = 0, transientQ15_ = 0, sustainQ15_ = 32767;
   int32_t  loopEnvQ15_ = 0;
   uint16_t loopLevelQ15_ = 32767;
+  uint16_t outputGainQ15_ = 10923;   // 1/3: matches reference RMS
   int32_t  ampFund_ = 15500, ampOctave_ = 8000, ampH3_ = 250, ampH4_ = 80;
   int32_t  lp1_ = 0, lp2_ = 0;
   int32_t  filterAlphaQ15_ = 15000;
@@ -228,21 +237,21 @@ private:
     bool sounding;
     if (gate) {
       freeActive_ = false;
-      freeInhibit_ = 1650;
+      freeInhibit_ = 3300;   // ~1.2 s before free theremin may take over
       sounding = true;
       gainTarget = 18000 + ((hand * 14767) >> 15);   // 55% .. 100%
-    } else if (freeEnabled_ && hand > 4000 && freeInhibit_ == 0) {
+    } else if (freeEnabled_ && hand > 10000 && freeInhibit_ == 0) {
       if (!freeActive_) {
         freeActive_ = true;
         active = true;
         envQ15_ = 0;
-        transientQ15_ = 5000;
+        transientQ15_ = 2500;
         sustainQ15_ = 32767;
         vibratoOnsetQ15_ = 13107;
         currentPitchQ16_ = targetPitchQ16_;
       }
       sounding = true;
-      int32_t rawQ16 = (57 << 16) + (int32_t)(((int64_t)(hand - 4000) * (24 << 16)) / 28767);
+      int32_t rawQ16 = (57 << 16) + (int32_t)(((int64_t)(hand - 10000) * (24 << 16)) / 22767);
       int32_t snapped = nearestElegyNoteQ16(rawQ16);
       targetPitchQ16_ = rawQ16 + (((snapped - rawQ16) * 21299) >> 15);
       gainTarget = 9000 + ((hand * 22000) >> 15);
@@ -295,8 +304,10 @@ private:
     }
     if (!sounding && envQ15_ < 100) { active = false; envQ15_ = 0; }
 
-    // Loop bed follows activity: rises in ~0.4 s, decays over ~2.2 s.
-    int32_t loopTarget = sounding ? loopLevelQ15_ : 0;
+    // Loop bed follows activity AND expression: at hand-absent gain
+    // (55%) a full-level loop would dominate the lead, unlike the
+    // reference where loop/melody ratio stays roughly constant.
+    int32_t loopTarget = sounding ? (int32_t)(((int64_t)loopLevelQ15_ * gainTarget) >> 15) : 0;
     int32_t loopCoeff = (loopTarget > loopEnvQ15_) ? 30 : 6;
     loopEnvQ15_ += (int32_t)(((int64_t)(loopTarget - loopEnvQ15_) * loopCoeff) >> 15);
 
