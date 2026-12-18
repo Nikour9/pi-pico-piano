@@ -144,13 +144,6 @@ several places. Corrected, code-verified facts:
   new level must persist 35 ms to commit (host-simulated: 1 ms/20 ms
   spikes now produce no mode change; taps and the 1 s panic hold are
   unchanged). Sub-35 ms taps no longer register.
-- Lockup (dead until power-cycle) a few notes/chords into Prisoner v2.6:
-  host fuzz/bounds tests pass, so this is hardware-timing related (Core1
-  producer stalling into the I2S DMA IRQ's pause/resume spins). Mitigated
-  by I2S buffers 6x128 -> 8x128 and removing the per-voice 64-bit division
-  from `octaveRatioQ15()` (constant-divisor switch, bit-identical output
-  verified on host). If it recurs, try Tools -> CPU Speed 200 MHz first,
-  then report whether it also happens with chords in Piano mode.
 - `meow_alt_sample.h` comments conflict: the header comment says the tables
   are kept in flash via `PROGMEM`, the array comment says SRAM. The arrays
   are plain non-`const` globals, i.e. they live in SRAM as the second
