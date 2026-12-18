@@ -682,7 +682,7 @@ void setup1() {
   i2s.setBCLK(PIN_I2S_BCLK); // LRC automatically on GP27
   i2s.setDATA(PIN_I2S_DIN);
   i2s.setBitsPerSample(16);
-  i2s.setBuffers(6, 128); // slack absorbs noteOn bursts (was 4x128, briefly 8x128)
+  i2s.setBuffers(8, 128); // slack absorbs noteOn/control-tick bursts (was 6x128; lockup fix)
   i2s.begin(SAMPLE_RATE);
 
   startChime(CHIME_BOOT);

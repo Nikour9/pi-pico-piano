@@ -605,9 +605,22 @@ private:
       if (note < pts[i][0]) {
         int32_t span = pts[i][0] - pts[i - 1][0];
         int32_t fracQ16 = pitchQ16 - ((int32_t)pts[i - 1][0] << 16);
-        return pts[i - 1][1] +
-          (int32_t)(((int64_t)(pts[i][1] - pts[i - 1][1]) * fracQ16) /
-                    (span << 16));
+        // Local stability patch (lockup fix): constant divisors only, so
+        // the compiler emits multiply/shift instead of __aeabi_ldivmod on
+        // every voice every control tick. Results are bit-identical
+        // (exact truncating division by the same constants).
+        int64_t prod = (int64_t)(pts[i][1] - pts[i - 1][1]) * fracQ16;
+        int32_t inc;
+        switch (span) {
+          case 1:  inc = (int32_t)(prod / 65536);   break;
+          case 2:  inc = (int32_t)(prod / 131072);  break;
+          case 3:  inc = (int32_t)(prod / 196608);  break;
+          case 5:  inc = (int32_t)(prod / 327680);  break;
+          case 7:  inc = (int32_t)(prod / 458752);  break;
+          case 24: inc = (int32_t)(prod / 1572864); break;
+          default: inc = (int32_t)(prod / ((int64_t)span << 16)); break;
+        }
+        return pts[i - 1][1] + inc;
       }
     }
     return pts[10][1];
