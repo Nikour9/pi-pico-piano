@@ -12,6 +12,7 @@
 #include <math.h>
 #include <Adafruit_VL53L0X.h>
 #include "meowaltvoice.h"
+#include "PianoVoice.h"
 
 #ifndef USE_TINYUSB
   #error "In Arduino IDE, set Tools -> USB Stack -> Adafruit TinyUSB"
@@ -42,6 +43,7 @@ enum SynthMode : uint8_t {
   MODE_ORGAN = 0,          // Chime: 1 ping
   MODE_SAW,                // Chime: 2 rising notes
   MODE_BELL,               // Chime: 3 rising notes
+  MODE_PIANO,              // Chime: F-A-C arpeggio (upright / CP piano)
   MODE_THEREMIN_PITCH,     // Chime: upward pitch slide
   MODE_THEREMIN_MOD,       // Chime: vibrato warble
   MODE_MIDI_QUIET,         // Chime: 2 low descending notes (speaker muted)
@@ -49,7 +51,7 @@ enum SynthMode : uint8_t {
   NUM_MODES
 };
 
-static const uint8_t CHIME_BOOT = 7;
+static const uint8_t CHIME_BOOT = NUM_MODES; // must stay distinct from MODE_MEOW (was 7; collides once MODE_PIANO is added)
 static const uint8_t CHIME_NONE = 255;
 
 // -------------------- Objects --------------------
@@ -356,6 +358,9 @@ struct Voice {
 Voice        voices[MAX_VOICES];
 MeowAltVoice meowVoices[MAX_VOICES];
 uint32_t     meowVoiceAge[MAX_VOICES] = {0};
+PianoVoice   pianoVoices[MAX_VOICES];
+PianoRoom    pianoRoom;
+uint32_t     pianoVoiceAge[MAX_VOICES] = {0};
 int16_t  SIN_LUT[256];
 uint32_t NOTE_INC[NUM_KEYS];
 uint32_t voiceCounter  = 0;
@@ -381,6 +386,7 @@ void startChime(uint8_t type) {
     case MODE_ORGAN:          chimeTotal = 3500; break; // 1 note  (~80 ms)
     case MODE_SAW:            chimeTotal = 6000; break; // 2 notes (~136 ms)
     case MODE_BELL:           chimeTotal = 8400; break; // 3 notes (~190 ms)
+    case MODE_PIANO:          chimeTotal = 9000; break; // F-A-C (~204 ms)
     case MODE_THEREMIN_PITCH: chimeTotal = 7500; break; // Glide   (~170 ms)
     case MODE_THEREMIN_MOD:   chimeTotal = 7500; break; // Vibrato (~170 ms)
     case MODE_MIDI_QUIET:     chimeTotal = 6000; break; // 2 low   (~136 ms)
@@ -413,6 +419,13 @@ int32_t renderChimeSample() {
     uint32_t step = chimeTick / stepLen;
     uint32_t pos  = chimeTick % stepLen;
     const uint8_t notes[3] = {36, 40, 43}; // C4 -> E4 -> G4
+    inc = NOTE_INC[notes[(step < 3) ? step : 2]];
+    env = (int32_t)(256 - (pos * 256) / stepLen);
+  } else if (chimeType == MODE_PIANO) {
+    uint32_t stepLen = chimeTotal / 3;
+    uint32_t step = chimeTick / stepLen;
+    uint32_t pos  = chimeTick % stepLen;
+    const uint8_t notes[3] = {17, 21, 24}; // F3 -> A3 -> C4 (key indices)
     inc = NOTE_INC[notes[(step < 3) ? step : 2]];
     env = (int32_t)(256 - (pos * 256) / stepLen);
   } else if (chimeType == MODE_THEREMIN_PITCH) {
@@ -457,8 +470,11 @@ void clearAllVoices() {
     voices[i].envQ15    = 0;
     meowVoices[i].active = false;
     meowVoices[i].gate   = false;
+    pianoVoices[i].active = false;
+    pianoVoices[i].gate   = false;
   }
   lpState = 0;
+  pianoRoom.clear();
 }
 
 void triggerVoice(uint8_t note, bool on) {
@@ -492,6 +508,37 @@ void triggerVoice(uint8_t note, bool on) {
       for (uint8_t i = 0; i < MAX_VOICES; i++) {
         if (meowVoices[i].active && meowVoices[i].gate && meowVoices[i].midiNote == note) {
           meowVoices[i].noteOff();
+        }
+      }
+    }
+    return;
+  }
+
+  if (g_mode == MODE_PIANO) {
+    if (on) {
+      // No key velocity on the MT-68 matrix: fake it from hand height.
+      // Hand absent -> 92 (song-intro strike). Hand close -> up to ~115,
+      // hand far -> ~55. This also brightens the tone, like a real strike.
+      uint16_t mod = g_modQ15;
+      uint8_t vel = (mod > 1200) ? (uint8_t)(55 + ((mod * 60) >> 15)) : 92;
+      int8_t slot = -1;
+      uint32_t oldest = 0xFFFFFFFF;
+      for (uint8_t i = 0; i < MAX_VOICES; i++) {
+        if (pianoVoices[i].active && pianoVoices[i].midiNote == note) { slot = i; break; }
+        if (!pianoVoices[i].active && slot == -1) slot = i;
+      }
+      if (slot == -1) {
+        slot = 0;
+        for (uint8_t i = 0; i < MAX_VOICES; i++) {
+          if (pianoVoiceAge[i] < oldest) { oldest = pianoVoiceAge[i]; slot = i; }
+        }
+      }
+      pianoVoices[slot].noteOn(note, NOTE_INC[note - BASE_MIDI], vel);
+      pianoVoiceAge[slot] = ++voiceCounter;
+    } else {
+      for (uint8_t i = 0; i < MAX_VOICES; i++) {
+        if (pianoVoices[i].active && pianoVoices[i].gate && pianoVoices[i].midiNote == note) {
+          pianoVoices[i].noteOff();
         }
       }
     }
@@ -552,6 +599,9 @@ void setup1() {
   lfoInc = (uint32_t)((5.5 * 4294967296.0) / (double)SAMPLE_RATE);
   clearAllVoices();
 
+  PianoVoice::begin(SAMPLE_RATE);
+  pianoRoom.begin();
+
   i2s.setBCLK(PIN_I2S_BCLK); // LRC automatically on GP27
   i2s.setDATA(PIN_I2S_DIN);
   i2s.setBitsPerSample(16);
@@ -585,7 +635,8 @@ void loop1() {
 
   static uint8_t prevMode = MODE_ORGAN;
   uint8_t mode = g_mode;
-  if (prevMode != mode && (prevMode == MODE_MEOW || mode == MODE_MEOW)) {
+  if (prevMode != mode && (prevMode == MODE_MEOW || mode == MODE_MEOW ||
+                           prevMode == MODE_PIANO || mode == MODE_PIANO)) {
     clearAllVoices();
   }
   prevMode = mode;
@@ -606,6 +657,27 @@ void loop1() {
     }
     lpState += ((mix - lpState) * 160) >> 8;
     int32_t out = lpState + chimeSample;
+    if (out > 24000) out = 24000;
+    if (out < -24000) out = -24000;
+    int16_t sample = (int16_t)out;
+    i2s.write16(sample, sample);
+    return;
+  }
+
+  if (mode == MODE_PIANO) {
+    // VL53L0X becomes the sustain pedal: hand close = dampers up.
+    // Hysteresis so it does not chatter at the threshold.
+    static bool sustain = false;
+    uint16_t mod = g_modQ15;
+    if (!sustain && mod > 19000) sustain = true;
+    if (sustain && mod < 14000) sustain = false;
+    PianoVoice::setSustainPedal(sustain);
+
+    int32_t mix = 0;
+    for (uint8_t i = 0; i < MAX_VOICES; i++) {
+      if (pianoVoices[i].active) mix += pianoVoices[i].process() >> 2;
+    }
+    int32_t out = pianoRoom.process(mix) + chimeSample;
     if (out > 24000) out = 24000;
     if (out < -24000) out = -24000;
     int16_t sample = (int16_t)out;

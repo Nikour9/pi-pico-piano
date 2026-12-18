@@ -3,7 +3,8 @@
 Casio Casiotone MT-68 keybed retrofit: a dual-core RP2040 (YD-RP2040, 16 MB)
 build that scans a 49-key matrix, speaks USB-MIDI, synthesises audio over I2S
 to a MAX98357A, and uses a VL53L0X time-of-flight sensor as a theremin-style
-pitch/mod controller. Formerly `piano_working_002`.
+pitch/mod controller (and, in Piano mode, fake velocity + sustain pedal).
+Formerly `piano_working_002`.
 
 > This README was corrected against the actual sketch. Where it disagrees with
 > an earlier external board/setup report, the code in this repo wins — see
@@ -16,6 +17,8 @@ pitch/mod controller. Formerly `piano_working_002`.
 | `pi-pico-piano.ino` | Main sketch. Core 0 (`setup`/`loop`): USB-MIDI, keybed scan, ToF polling, mode button. Core 1 (`setup1`/`loop1`): 8-voice synth, output over I2S. |
 | `meowaltvoice.h` | `MeowAltVoice`: sample-playback voice with ping-pong sustain loop + crossfade/anti-click fades (used by `MODE_MEOW`). |
 | `meow_alt_sample.h` | Meow sample data: 20,366 samples, loop 12,865–16,428, root D#5+1 cent (MIDI 75.01). Stored in SRAM (~40 KB; see note in that file) to avoid XIP flash-cache thrashing. |
+| `PianoVoice.h` | `PianoVoice` + `PianoRoom`: modal/additive upright/CP piano voice (inharmonic partials, detuned unisons, hammer noise, damper) with a mono Freeverb-style room (used by `MODE_PIANO`). |
+| `PIANO-INTEGRATION.md` | Integration notes for adding `MODE_PIANO` to the sketch (already applied; kept for tuning knobs/CPU notes). |
 | `board_details.md` | Board reference document, included as-is (not reviewed as part of this README). |
 
 ## Build settings (Arduino IDE 2.x, Earle Philhower `arduino-pico` core)
@@ -48,12 +51,16 @@ Onboard GP25 LED, GP23 WS2812B and GP24 USR button are **unused** by this sketch
 
 ## Behaviour
 
-- **7 modes** (GP13 short press cycles, ≥1 s hold = MIDI panic / all-notes-off):
-  Organ, Saw, Bell, Theremin-Pitch (ToF → pitch bend, +1 octave max),
+- **8 modes** (GP13 short press cycles, ≥1 s hold = MIDI panic / all-notes-off):
+  Organ, Saw, Bell, Piano, Theremin-Pitch (ToF → pitch bend, +1 octave max),
   Theremin-Mod (ToF → CC1 vibrato depth), MIDI-Quiet (speaker muted except
   chimes, ToF still sends CC1), Meow (sampled meow voice).
+- Piano mode: the ToF hand height fakes key velocity (~55–115; 92 when hand
+  absent) and doubles as the sustain pedal (hand close = dampers up, with
+  hysteresis). Piano audio bypasses the global one-pole low-pass and goes
+  through `PianoRoom` instead.
 - Mode changes and boot are confirmed with short sine chimes on I2S; `MODE_MEOW`
-  on entry/exit clears ringing voices.
+  and `MODE_PIANO` on entry/exit clear ringing voices.
 - Core 0 ↔ Core 1 share state via `volatile` globals and a 32-entry lock-free
   note-event ring queue (`dmb` barriers).
 - The ToF sensor is polled non-blockingly with I2C bus recovery; distances
@@ -92,6 +99,11 @@ several places. Corrected, code-verified facts:
 - `GP12` appears in both keybed column lists (`KI_LOW` and `KI_HIGH` in the
   sketch). Harmless in software (set `INPUT_PULLUP` twice), but confirm
   against the physical keybed wiring that this reuse is intentional.
+- `PianoVoice.h` as supplied decayed its plain-integer envelope amps by a
+  `<1` multiplier, losing ≥1 LSB per 16-sample block — the slow tail (and
+  pedal sustain) died in <1 s regardless of T60. Fixed here by storing amps
+  in Q8 with 64-bit decay multiplies (host-tested: damper/pedal/retrigger
+  behaviour verified on desktop; still compile-check on the RP2040 target).
 - `meow_alt_sample.h` comments conflict: the header comment says the tables
   are kept in flash via `PROGMEM`, the array comment says SRAM. The arrays
   are plain non-`const` globals, i.e. they live in SRAM as the second
