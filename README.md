@@ -136,6 +136,14 @@ several places. Corrected, code-verified facts:
   (then hand features stay neutral and keys/button keep working), plus a
   Core 1 heartbeat failsafe: if Core 0 produces no `loop()` beat for >2 s,
   all voices are silenced once instead of droning forever.
+- Random automatic mode switches while playing (as if GP13 was pressed;
+  `g_mode` has no other writer): the old edge-timed button debounce
+  accepted a transition instantly and completed the press+release pair
+  after the 35 ms window, so even a 1-sample LOW glitch on the external
+  button wire advanced the mode. Fixed with stable-level debounce: the
+  new level must persist 35 ms to commit (host-simulated: 1 ms/20 ms
+  spikes now produce no mode change; taps and the 1 s panic hold are
+  unchanged). Sub-35 ms taps no longer register.
 - `meow_alt_sample.h` comments conflict: the header comment says the tables
   are kept in flash via `PROGMEM`, the array comment says SRAM. The arrays
   are plain non-`const` globals, i.e. they live in SRAM as the second
