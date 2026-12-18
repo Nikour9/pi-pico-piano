@@ -1,10 +1,11 @@
 // ============================================================================
-// PrisonerVoice.h v2.3 — Owlks / Prisoner instrument for RP2040
+// PrisonerVoice.h v2.4 — Owlks / Prisoner instrument for RP2040
 // v2.1: hardware gain-staging fix. v2 sustained RMS ~8800 (hand close)
 // vs 2764 for the reference recording: ~10 dB too hot into a small
 // speaker, which distorted even though digital clamp rarely engaged.
 // v2.2: output 1/4 of v2 (still a bit loud at 1/3 on hardware).
 // v2.3: output 3/16 of v2 (still a bit loud at 1/4 on hardware).
+// v2.4: half of v2.3 output amplitude (3/32 of v2, -6.0 dB from v2.3).
 // Free theremin is now anchored to the last keyed note: the hand
 // position at key release is neutral pitch, closer bends up and
 // farther bends down, +/-12 semitones by default. No scale snap,
@@ -110,8 +111,8 @@ public:
 
   void setHandQ15(uint16_t norm) { handQ15_ = norm; }
   void setFreeTheremin(bool enabled) { freeEnabled_ = enabled; }
-  // Output gain. Default 6144 = 3/16 of v2 level (see header note).
-  // 8192 = v2.2, 10923 = v2.1, 16384 = half of v2, 32767 = v2.
+  // Output gain. Default 3072 = 3/32 of v2 level (see header note).
+  // 6144 = v2.3, 8192 = v2.2, 10923 = v2.1, 32767 = v2.
   void setOutputGainQ15(uint16_t gain) { outputGainQ15_ = gain; }
   // Free-theremin bend range each way from the last keyed note.
   void setFreeThereminRangeSemitones(uint8_t semis) {
@@ -185,7 +186,7 @@ private:
   int32_t  envQ15_ = 0, transientQ15_ = 0, sustainQ15_ = 32767;
   int32_t  loopEnvQ15_ = 0;
   uint16_t loopLevelQ15_ = 32767;
-  uint16_t outputGainQ15_ = 6144;    // 3/16 of v2: hardware trim
+  uint16_t outputGainQ15_ = 3072;    // 3/32 of v2: half of v2.3
   int32_t  ampFund_ = 15500, ampOctave_ = 8000, ampH3_ = 250, ampH4_ = 80;
   int32_t  lp1_ = 0, lp2_ = 0;
   int32_t  filterAlphaQ15_ = 15000;
