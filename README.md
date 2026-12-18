@@ -66,10 +66,10 @@ Onboard GP25 LED, GP23 WS2812B and GP24 USR button are **unused** by this sketch
   held = free theremin anchored to the final lead pitch, ±12 semitones,
   no scale snap. Physical C6 key is remapped to D6 (releases still use
   the physical key). Sequenced guitar-loop bed is disabled
-  (`LoopMode::Off` in `setup1()`; re-enable with
-  `setLoopMode(PrisonerVoice::LoopMode::Instrument)` + level) while a
-  sustained-Prisoner lockup is bisected, and `PianoRoom` at wet 5200
-  (Piano mode resets it to 3600). Output gain 4096 (1/8 of v2).
+  (`LoopMode::Off` in `setup1()`; see Known issues — re-enable with
+  `setLoopMode(PrisonerVoice::LoopMode::Instrument)` + level), and
+  `PianoRoom` at wet 5200 (Piano mode resets it to 3600). Output gain
+  4096 (1/8 of v2). I2S buffers are 6x128.
 - Piano mode: fixed strike velocity 92 (the ToF hand no longer affects
   strike loudness/brightness); the hand still works as the sustain pedal
   (hand close = dampers up, with hysteresis). Piano audio bypasses the
@@ -149,6 +149,15 @@ several places. Corrected, code-verified facts:
   earlier version of this fix (without the continuous-hold guard, and
   bundled with unrelated changes) was rolled back after a lockup report;
   buffers/division changes from that attempt are not included.
+- Known issue: sustained Prisoner play locks the board up (dead until
+  power-cycle, seconds into chords/legato) with the v2.6 guitar-loop bed
+  enabled. Host fuzz/bounds tests pass and CPU is 200 MHz, so this is
+  hardware-timing related (Core1 producer load vs. I2S DMA handling);
+  the auto-switches of the old debounce had masked it by exiting
+  Prisoner mode early. Mitigation in place: loop bed off
+  (`LoopMode::Off`), which is stable in hardware testing; polyphony,
+  legato, free theremin and room are unaffected. Re-enabling the bed
+  should wait for a load reduction (e.g. hot functions in SRAM).
 - `meow_alt_sample.h` comments conflict: the header comment says the tables
   are kept in flash via `PROGMEM`, the array comment says SRAM. The arrays
   are plain non-`const` globals, i.e. they live in SRAM as the second

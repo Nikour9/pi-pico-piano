@@ -679,7 +679,7 @@ void setup1() {
   prisonerVoice.setPolyphony(true);       // newest key leads; earlier held keys are harmony
   prisonerVoice.setTopKeyD6(true);        // physical C6 key (84) plays D6 (86)
   prisonerVoice.setOutputGainQ15(4096);   // new header default (1/8 of v2)
-  prisonerVoice.setLoopMode(PrisonerVoice::LoopMode::Off); // bed off: sustained-Prisoner lockup bisect (was Instrument@32767)
+  prisonerVoice.setLoopMode(PrisonerVoice::LoopMode::Off); // bed off: known issue, sustained Prisoner lockup with bed on (off is stable)
 
   i2s.setBCLK(PIN_I2S_BCLK); // LRC automatically on GP27
   i2s.setDATA(PIN_I2S_DIN);
