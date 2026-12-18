@@ -19,6 +19,8 @@ Formerly `piano_working_002`.
 | `meow_alt_sample.h` | Meow sample data: 20,366 samples, loop 12,865–16,428, root D#5+1 cent (MIDI 75.01). Stored in SRAM (~40 KB; see note in that file) to avoid XIP flash-cache thrashing. |
 | `PianoVoice.h` | `PianoVoice` + `PianoRoom`: modal/additive upright/CP piano voice (inharmonic partials, detuned unisons, hammer noise, damper) with a mono Freeverb-style room (used by `MODE_PIANO`). |
 | `PIANO-INTEGRATION.md` | Integration notes for adding `MODE_PIANO` to the sketch (already applied; kept for tuning knobs/CPU notes). |
+| `PrisonerVoice.h` | `PrisonerVoice`: monophonic bowed lead (sine + register-dependent octave layer, vibrato/drift, legato glide, guitar-loop bed, free-theremin mode) through `PianoRoom` at a wetter setting (used by `MODE_PRISONER`). |
+| `PRISONER-INTEGRATION.md` | Integration notes for adding `MODE_PRISONER` to the sketch (already applied; kept for tuning knobs). |
 | `board_details.md` | Board reference document, included as-is (not reviewed as part of this README). |
 
 ## Build settings (Arduino IDE 2.x, Earle Philhower `arduino-pico` core)
@@ -51,16 +53,20 @@ Onboard GP25 LED, GP23 WS2812B and GP24 USR button are **unused** by this sketch
 
 ## Behaviour
 
-- **8 modes** (GP13 short press cycles, ≥1 s hold = MIDI panic / all-notes-off):
-  Organ, Saw, Bell, Piano, Theremin-Pitch (ToF → pitch bend, +1 octave max),
+- **9 modes** (GP13 short press cycles, ≥1 s hold = MIDI panic / all-notes-off):
+  Organ, Saw, Bell, Piano, Prisoner, Theremin-Pitch (ToF → pitch bend, +1 octave max),
   Theremin-Mod (ToF → CC1 vibrato depth), MIDI-Quiet (speaker muted except
   chimes, ToF still sends CC1), Meow (sampled meow voice).
+- Prisoner mode: monophonic legato bowed lead (last-note priority with pitch
+  glide; ToF hand = volume/vibrato/glide expression; no keys held = free
+  theremin over A3–A5 snapped toward A natural minor), with a guitar-loop
+  bed and `PianoRoom` at wet 5200 (Piano mode resets it to 3600).
 - Piano mode: the ToF hand height fakes key velocity (~55–115; 92 when hand
   absent) and doubles as the sustain pedal (hand close = dampers up, with
   hysteresis). Piano audio bypasses the global one-pole low-pass and goes
   through `PianoRoom` instead.
-- Mode changes and boot are confirmed with short sine chimes on I2S; `MODE_MEOW`
-  and `MODE_PIANO` on entry/exit clear ringing voices.
+- Mode changes and boot are confirmed with short sine chimes on I2S; `MODE_MEOW`,
+  `MODE_PIANO` and `MODE_PRISONER` on entry/exit clear ringing voices.
 - Core 0 ↔ Core 1 share state via `volatile` globals and a 32-entry lock-free
   note-event ring queue (`dmb` barriers).
 - The ToF sensor is polled non-blockingly with I2C bus recovery; distances

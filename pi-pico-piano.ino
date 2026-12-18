@@ -13,6 +13,7 @@
 #include <Adafruit_VL53L0X.h>
 #include "meowaltvoice.h"
 #include "PianoVoice.h"
+#include "PrisonerVoice.h"
 
 #ifndef USE_TINYUSB
   #error "In Arduino IDE, set Tools -> USB Stack -> Adafruit TinyUSB"
@@ -44,6 +45,7 @@ enum SynthMode : uint8_t {
   MODE_SAW,                // Chime: 2 rising notes
   MODE_BELL,               // Chime: 3 rising notes
   MODE_PIANO,              // Chime: F-A-C arpeggio (upright / CP piano)
+  MODE_PRISONER,           // Chime: E-A-E (Owlk bowed lead / theremin)
   MODE_THEREMIN_PITCH,     // Chime: upward pitch slide
   MODE_THEREMIN_MOD,       // Chime: vibrato warble
   MODE_MIDI_QUIET,         // Chime: 2 low descending notes (speaker muted)
@@ -361,6 +363,10 @@ uint32_t     meowVoiceAge[MAX_VOICES] = {0};
 PianoVoice   pianoVoices[MAX_VOICES];
 PianoRoom    pianoRoom;
 uint32_t     pianoVoiceAge[MAX_VOICES] = {0};
+PrisonerVoice prisonerVoice;
+uint8_t prisonerHeld[NUM_KEYS]  = {0};
+uint8_t prisonerStack[NUM_KEYS] = {0};
+uint8_t prisonerStackLen = 0;
 int16_t  SIN_LUT[256];
 uint32_t NOTE_INC[NUM_KEYS];
 uint32_t voiceCounter  = 0;
@@ -387,6 +393,7 @@ void startChime(uint8_t type) {
     case MODE_SAW:            chimeTotal = 6000; break; // 2 notes (~136 ms)
     case MODE_BELL:           chimeTotal = 8400; break; // 3 notes (~190 ms)
     case MODE_PIANO:          chimeTotal = 9000; break; // F-A-C (~204 ms)
+    case MODE_PRISONER:       chimeTotal = 12000; break; // E-A-E
     case MODE_THEREMIN_PITCH: chimeTotal = 7500; break; // Glide   (~170 ms)
     case MODE_THEREMIN_MOD:   chimeTotal = 7500; break; // Vibrato (~170 ms)
     case MODE_MIDI_QUIET:     chimeTotal = 6000; break; // 2 low   (~136 ms)
@@ -426,6 +433,13 @@ int32_t renderChimeSample() {
     uint32_t step = chimeTick / stepLen;
     uint32_t pos  = chimeTick % stepLen;
     const uint8_t notes[3] = {17, 21, 24}; // F3 -> A3 -> C4 (key indices)
+    inc = NOTE_INC[notes[(step < 3) ? step : 2]];
+    env = (int32_t)(256 - (pos * 256) / stepLen);
+  } else if (chimeType == MODE_PRISONER) {
+    uint32_t stepLen = chimeTotal / 3;
+    uint32_t step = chimeTick / stepLen;
+    uint32_t pos  = chimeTick % stepLen;
+    const uint8_t notes[3] = {28, 33, 40}; // E4 -> A4 -> E5 (key indices)
     inc = NOTE_INC[notes[(step < 3) ? step : 2]];
     env = (int32_t)(256 - (pos * 256) / stepLen);
   } else if (chimeType == MODE_THEREMIN_PITCH) {
@@ -475,6 +489,9 @@ void clearAllVoices() {
   }
   lpState = 0;
   pianoRoom.clear();
+  prisonerVoice.allOff();
+  memset(prisonerHeld, 0, sizeof(prisonerHeld));
+  prisonerStackLen = 0;
 }
 
 void triggerVoice(uint8_t note, bool on) {
@@ -554,6 +571,30 @@ void triggerVoice(uint8_t note, bool on) {
     return;
   }
 
+  if (g_mode == MODE_PRISONER) {
+    uint8_t idx = note - BASE_MIDI;
+    if (on) {
+      if (!prisonerHeld[idx]) {
+        prisonerHeld[idx] = 1;
+        prisonerStack[prisonerStackLen++] = note;
+      }
+      prisonerVoice.noteOn(note);
+    } else {
+      prisonerHeld[idx] = 0;
+      for (uint8_t i = 0; i < prisonerStackLen; i++) {
+        if (prisonerStack[i] == note) {
+          for (uint8_t j = i + 1; j < prisonerStackLen; j++)
+            prisonerStack[j - 1] = prisonerStack[j];
+          prisonerStackLen--;
+          break;
+        }
+      }
+      if (prisonerStackLen > 0) prisonerVoice.noteOn(prisonerStack[prisonerStackLen - 1]);
+      else prisonerVoice.noteOff();
+    }
+    return;
+  }
+
   if (on) {
     int8_t slot = -1;
     bool reusingSame = false;
@@ -610,6 +651,7 @@ void setup1() {
 
   PianoVoice::begin(SAMPLE_RATE);
   pianoRoom.begin();
+  PrisonerVoice::begin(SAMPLE_RATE, BASE_MIDI, NOTE_INC, NUM_KEYS);
 
   i2s.setBCLK(PIN_I2S_BCLK); // LRC automatically on GP27
   i2s.setDATA(PIN_I2S_DIN);
@@ -645,7 +687,8 @@ void loop1() {
   static uint8_t prevMode = MODE_ORGAN;
   uint8_t mode = g_mode;
   if (prevMode != mode && (prevMode == MODE_MEOW || mode == MODE_MEOW ||
-                           prevMode == MODE_PIANO || mode == MODE_PIANO)) {
+                           prevMode == MODE_PIANO || mode == MODE_PIANO ||
+                           prevMode == MODE_PRISONER || mode == MODE_PRISONER)) {
     clearAllVoices();
   }
   prevMode = mode;
@@ -681,6 +724,7 @@ void loop1() {
     if (!sustain && mod > 19000) sustain = true;
     if (sustain && mod < 14000) sustain = false;
     PianoVoice::setSustainPedal(sustain);
+    pianoRoom.setWetQ15(3600); // piano-dry (Prisoner mode raises this to 5200)
 
     int32_t mix = 0;
     for (uint8_t i = 0; i < MAX_VOICES; i++) {
@@ -691,6 +735,18 @@ void loop1() {
     // room buildup with the pedal down) otherwise slam the limiter.
     if (out > 18000) out = 18000 + ((out - 18000) >> 2);
     if (out < -18000) out = -18000 - ((-out - 18000) >> 2);
+    if (out > 24000) out = 24000;
+    if (out < -24000) out = -24000;
+    int16_t sample = (int16_t)out;
+    i2s.write16(sample, sample);
+    return;
+  }
+
+  if (mode == MODE_PRISONER) {
+    prisonerVoice.setHandQ15(g_modQ15);
+    prisonerVoice.setFreeTheremin(prisonerStackLen == 0);
+    pianoRoom.setWetQ15(5200);          // measured tail: dark, ~16% wet
+    int32_t out = pianoRoom.process(prisonerVoice.process()) + chimeSample;
     if (out > 24000) out = 24000;
     if (out < -24000) out = -24000;
     int16_t sample = (int16_t)out;
