@@ -60,8 +60,8 @@ Onboard GP25 LED, GP23 WS2812B and GP24 USR button are **unused** by this sketch
 - Prisoner mode: monophonic legato bowed lead (last-note priority with pitch
   glide; ToF hand = volume/vibrato/glide expression; no keys held = free
   theremin anchored to the last keyed note, ±12 semitones by hand height, no
-  scale snap), guitar-loop bed at level 18000 (25% gap floor held 4 s, then
-  fades), and `PianoRoom` at wet 5200 (Piano mode resets it to 3600).
+  scale snap), guitar-loop bed disabled, and `PianoRoom` at wet 5200 (Piano
+  mode resets it to 3600).
   `PrisonerVoice.h` is v2.5.1, with sketch output gain 4096 (1/8 of v2).
 - Piano mode: fixed strike velocity 92 (the ToF hand no longer affects
   strike loudness/brightness); the hand still works as the sustain pedal

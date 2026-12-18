@@ -671,7 +671,7 @@ void setup1() {
   pianoRoom.begin();
   PrisonerVoice::begin(SAMPLE_RATE, BASE_MIDI, NOTE_INC, NUM_KEYS);
   prisonerVoice.setOutputGainQ15(4096); // up from header default 3072 (+2.5 dB)
-  prisonerVoice.setLoopLevelQ15(18000); // guitar-loop bed level (~55%)
+  prisonerVoice.setLoopLevelQ15(0);     // guitar-loop bed off
 
   i2s.setBCLK(PIN_I2S_BCLK); // LRC automatically on GP27
   i2s.setDATA(PIN_I2S_DIN);
