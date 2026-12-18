@@ -103,7 +103,10 @@ several places. Corrected, code-verified facts:
   `<1` multiplier, losing ≥1 LSB per 16-sample block — the slow tail (and
   pedal sustain) died in <1 s regardless of T60. Fixed here by storing amps
   in Q8 with 64-bit decay multiplies (host-tested: damper/pedal/retrigger
-  behaviour verified on desktop; still compile-check on the RP2040 target).
+  behaviour verified on desktop). Target compile verified with the IDE's
+  bundled `arduino-cli` (rp2040 core 6.5.0, Waveshare RP2040 Plus,
+  TinyUSB, 16MB Sketch 1MB/FS 15MB): sketch 118,368 bytes (11% of the
+  1MB sketch partition), globals 85,764 bytes (32% of 262,144).
 - `meow_alt_sample.h` comments conflict: the header comment says the tables
   are kept in flash via `PROGMEM`, the array comment says SRAM. The arrays
   are plain non-`const` globals, i.e. they live in SRAM as the second
