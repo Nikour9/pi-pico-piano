@@ -107,6 +107,14 @@ several places. Corrected, code-verified facts:
   bundled `arduino-cli` (rp2040 core 6.5.0, Waveshare RP2040 Plus,
   TinyUSB, 16MB Sketch 1MB/FS 15MB): sketch 118,368 bytes (11% of the
   1MB sketch partition), globals 85,764 bytes (32% of 262,144).
+- Piano polyphony >3 keys garbled (CPU overrun at 44.1 kHz). Mitigated by:
+  nearest-entry sine lookup (no interpolation), partial cull raised to
+  amp < 48, register partial tiers reduced to 13/11/10/8/7, an adaptive
+  partial cap on strikes when ≥3 voices are active (8, then 6 at ≥5),
+  I2S buffers 4x128 -> 8x128, and a soft knee above 18000 replacing the
+  hard 24000 clip. Still verify dense low chords on hardware; if they
+  crackle, try Tools -> Optimize = Optimize Even More (-O3) and/or
+  CPU Speed 200 MHz (both are IDE menu settings, not in the sketch).
 - `meow_alt_sample.h` comments conflict: the header comment says the tables
   are kept in flash via `PROGMEM`, the array comment says SRAM. The arrays
   are plain non-`const` globals, i.e. they live in SRAM as the second

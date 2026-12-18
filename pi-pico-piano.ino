@@ -521,6 +521,15 @@ void triggerVoice(uint8_t note, bool on) {
       // hand far -> ~55. This also brightens the tone, like a real strike.
       uint16_t mod = g_modQ15;
       uint8_t vel = (mod > 1200) ? (uint8_t)(55 + ((mod * 60) >> 15)) : 92;
+      // CPU guard: each piano voice costs up to ~16 oscillators/sample.
+      // Past ~3 active voices the 44.1 kHz budget overruns and the I2S
+      // buffer drains (garbled/underrun audio), so cap partials on new
+      // strikes as polyphony grows. 1-3 voices keep the full timbre.
+      int activeCount = 0;
+      for (uint8_t i = 0; i < MAX_VOICES; i++) {
+        if (pianoVoices[i].active) activeCount++;
+      }
+      int partialCap = (activeCount >= 5) ? 6 : (activeCount >= 3) ? 8 : 0;
       int8_t slot = -1;
       uint32_t oldest = 0xFFFFFFFF;
       for (uint8_t i = 0; i < MAX_VOICES; i++) {
@@ -533,7 +542,7 @@ void triggerVoice(uint8_t note, bool on) {
           if (pianoVoiceAge[i] < oldest) { oldest = pianoVoiceAge[i]; slot = i; }
         }
       }
-      pianoVoices[slot].noteOn(note, NOTE_INC[note - BASE_MIDI], vel);
+      pianoVoices[slot].noteOn(note, NOTE_INC[note - BASE_MIDI], vel, partialCap);
       pianoVoiceAge[slot] = ++voiceCounter;
     } else {
       for (uint8_t i = 0; i < MAX_VOICES; i++) {
@@ -605,7 +614,7 @@ void setup1() {
   i2s.setBCLK(PIN_I2S_BCLK); // LRC automatically on GP27
   i2s.setDATA(PIN_I2S_DIN);
   i2s.setBitsPerSample(16);
-  i2s.setBuffers(4, 128);
+  i2s.setBuffers(8, 128); // doubled slack absorbs noteOn bursts (was 4x128)
   i2s.begin(SAMPLE_RATE);
 
   startChime(CHIME_BOOT);
@@ -678,6 +687,10 @@ void loop1() {
       if (pianoVoices[i].active) mix += pianoVoices[i].process() >> 2;
     }
     int32_t out = pianoRoom.process(mix) + chimeSample;
+    // Gentle knee above 18000 instead of a hard clip: dense chords (and
+    // room buildup with the pedal down) otherwise slam the limiter.
+    if (out > 18000) out = 18000 + ((out - 18000) >> 2);
+    if (out < -18000) out = -18000 - ((-out - 18000) >> 2);
     if (out > 24000) out = 24000;
     if (out < -24000) out = -24000;
     int16_t sample = (int16_t)out;

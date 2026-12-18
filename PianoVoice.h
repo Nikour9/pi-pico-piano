@@ -34,7 +34,9 @@ public:
 
   // baseInc is the fundamental phase increment, i.e. NOTE_INC[note-BASE_MIDI]
   // from the main sketch. velocity 1..127 (keybed is fixed; fake it from ToF).
-  void noteOn(uint8_t note, uint32_t baseInc, uint8_t velocity = 92) {
+  // partialCap > 0 clamps the partial count (sketch passes 6-8 when many
+  // voices are already active, to stay inside the 44.1 kHz CPU budget).
+  void noteOn(uint8_t note, uint32_t baseInc, uint8_t velocity = 92, int partialCap = 0) {
     midiNote = note;
     gate = true;
     active = true;
@@ -54,8 +56,9 @@ public:
     if (B > 0.0022f) B = 0.0022f;
 
     // Partial count by register; cull anything above ~9.5 kHz (mono speaker).
-    int maxPartial = (f0 < 110.0f) ? 16 : (f0 < 220.0f) ? 14 :
-                     (f0 < 440.0f) ? 12 : (f0 < 880.0f) ? 10 : 8;
+    int maxPartial = (f0 < 110.0f) ? 13 : (f0 < 220.0f) ? 11 :
+                     (f0 < 440.0f) ? 10 : (f0 < 880.0f) ? 8 : 7;
+    if (partialCap > 0 && maxPartial > partialCap) maxPartial = partialCap;
 
     // Fundamental T60 (extrapolated -60 dB time, not audible ring time):
     // ~18 s in the bass, ~10 s at C4, ~5 s at C6. The fast/slow split
@@ -138,14 +141,11 @@ public:
     for (uint8_t i = 0; i < oscCount_; i++) {
       Osc &o = osc_[i];
       int32_t amp = (o.ampFast + o.ampSlow) >> 8; // Q8 -> plain amplitude
-      if (amp < 18) continue;             // culled partial: saves CPU as note decays
+      if (amp < 48) continue;             // culled partial: saves CPU as note decays
       o.phase += o.inc;
-      uint32_t idx = o.phase >> 22;                    // 1024-entry LUT
-      uint32_t frac = (o.phase >> 14) & 0xFF;          // linear interpolation
-      int32_t s0 = sineLut_[idx];
-      int32_t s1 = sineLut_[(idx + 1) & 1023];
-      int32_t s = s0 + (((s1 - s0) * (int32_t)frac) >> 8);
-      sum += (s * amp) >> 15;
+      // Nearest-entry 1024-entry LUT (no interpolation): at up to ~16 osc
+      // x 8 voices x 44.1 kHz the saved multiply/load matters on the M0+.
+      sum += (sineLut_[o.phase >> 22] * amp) >> 15;
     }
 
     if (noiseEnv_ > 40) {
