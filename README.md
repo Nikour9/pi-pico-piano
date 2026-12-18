@@ -123,6 +123,13 @@ several places. Corrected, code-verified facts:
   hard 24000 clip. Still verify dense low chords on hardware; if they
   crackle, try Tools -> Optimize = Optimize Even More (-O3) and/or
   CPU Speed 200 MHz (both are IDE menu settings, not in the sketch).
+- Freeze on a single note (Prisoner mode, later also seen as a dead board):
+  Core 0 could starve in the VL53L0X re-`begin()` retry (calibration polls
+  × 20 ms I2C timeouts, retried every 1 s) while Core 1 sustained the last
+  gated note. Fixed by bounding re-init to 5 attempts with I2C bus recovery
+  (then hand features stay neutral and keys/button keep working), plus a
+  Core 1 heartbeat failsafe: if Core 0 produces no `loop()` beat for >2 s,
+  all voices are silenced once instead of droning forever.
 - `meow_alt_sample.h` comments conflict: the header comment says the tables
   are kept in flash via `PROGMEM`, the array comment says SRAM. The arrays
   are plain non-`const` globals, i.e. they live in SRAM as the second

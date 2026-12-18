@@ -66,6 +66,7 @@ volatile uint8_t  g_mode       = MODE_ORGAN;
 volatile uint32_t g_bendQ16    = 65536; // 65536 = 1.0x pitch, 131072 = 2.0x (+1 oct)
 volatile uint16_t g_modQ15     = 0;     // 0..32767 from ToF hand height
 volatile bool     g_tofReady   = false;
+volatile uint32_t g_core0Beat  = 0;     // incremented every Core0 loop(); Core1 failsafe watches it
 volatile bool     g_panicReq   = false;
 volatile uint8_t  g_chimeReq   = CHIME_NONE;
 
@@ -196,12 +197,29 @@ void pollThereminSensor(uint32_t nowMs) {
   static uint32_t lastRetryMs = 0;
 
   if (!g_tofReady) {
-    if ((nowMs - lastRetryMs) >= 1000) {
+    static uint8_t beginAttempts = 0;
+    // lox.begin() blocks on calibration polls (each I2C op up to the 20 ms
+    // Wire timeout). Retrying every second against a wedged sensor can
+    // starve Core0: keys/button freeze while Core1 drones on the last
+    // gated note. Bound the attempts, unstick the bus first, skip the
+    // begin() if SDA is still held low, and give up after 5 failures
+    // (hand features stay neutral; keys/button keep working).
+    if (beginAttempts < 5 && (nowMs - lastRetryMs) >= 2000) {
       lastRetryMs = nowMs;
-      if (lox.begin(0x29, false, &Wire1)) {
-        lox.startRangeContinuous(20);
-        lastTofReadMs = nowMs;
-        g_tofReady = true;
+      beginAttempts++;
+      recoverI2CBus();
+      if (digitalRead(PIN_I2C_SDA) == HIGH) {
+        Wire1.setSDA(PIN_I2C_SDA);
+        Wire1.setSCL(PIN_I2C_SCL);
+        Wire1.begin();
+        Wire1.setClock(100000);
+        Wire1.setTimeout(20);
+        if (lox.begin(0x29, false, &Wire1)) {
+          lox.startRangeContinuous(20);
+          lastTofReadMs = nowMs;
+          g_tofReady = true;
+          beginAttempts = 0;
+        }
       }
     }
     return;
@@ -300,6 +318,7 @@ void setup() {
 }
 
 void loop() {
+  g_core0Beat++;
   while (usb_midi.available()) {
     uint8_t dummy[4];
     usb_midi.readPacket(dummy);
@@ -673,6 +692,24 @@ void loop1() {
   if (g_panicReq) {
     g_panicReq = false;
     clearAllVoices();
+  }
+
+  // Failsafe: if Core0 stalls (>2 s without a loop() beat, e.g. wedged
+  // sensor recovery), silence all voices once instead of droning forever
+  // on the last gated note. Re-arms when the beat resumes.
+  {
+    static uint32_t lastBeatSeen = 0xFFFFFFFF;
+    static uint32_t lastBeatChangeMs = 0;
+    static bool stallSilenced = false;
+    uint32_t beat = g_core0Beat;
+    if (beat != lastBeatSeen) {
+      lastBeatSeen = beat;
+      lastBeatChangeMs = millis();
+      stallSilenced = false;
+    } else if (!stallSilenced && (millis() - lastBeatChangeMs) > 2000) {
+      stallSilenced = true;
+      clearAllVoices();
+    }
   }
 
   uint8_t chime = g_chimeReq;
