@@ -65,9 +65,11 @@ Onboard GP25 LED, GP23 WS2812B and GP24 USR button are **unused** by this sketch
   newest held key. ToF hand = volume/vibrato/glide expression; no keys
   held = free theremin anchored to the final lead pitch, ±12 semitones,
   no scale snap. Physical C6 key is remapped to D6 (releases still use
-  the physical key). Sequenced guitar-loop bed in Instrument mode at
-  level 32767 (`setLoopMode`: Instrument/Track/Off), and `PianoRoom` at
-  wet 5200 (Piano mode resets it to 3600). Output gain 4096 (1/8 of v2).
+  the physical key). Sequenced guitar-loop bed is disabled
+  (`LoopMode::Off` in `setup1()`; re-enable with
+  `setLoopMode(PrisonerVoice::LoopMode::Instrument)` + level) while a
+  sustained-Prisoner lockup is bisected, and `PianoRoom` at wet 5200
+  (Piano mode resets it to 3600). Output gain 4096 (1/8 of v2).
 - Piano mode: fixed strike velocity 92 (the ToF hand no longer affects
   strike loudness/brightness); the hand still works as the sustain pedal
   (hand close = dampers up, with hysteresis). Piano audio bypasses the
