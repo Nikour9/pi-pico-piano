@@ -111,7 +111,7 @@ several places. Corrected, code-verified facts:
   nearest-entry sine lookup (no interpolation), partial cull raised to
   amp < 48, register partial tiers reduced to 13/11/10/8/7, an adaptive
   partial cap on strikes when ≥3 voices are active (8, then 6 at ≥5),
-  I2S buffers 4x128 -> 8x128, and a soft knee above 18000 replacing the
+  I2S buffers 4x128 -> 6x128, and a soft knee above 18000 replacing the
   hard 24000 clip. Still verify dense low chords on hardware; if they
   crackle, try Tools -> Optimize = Optimize Even More (-O3) and/or
   CPU Speed 200 MHz (both are IDE menu settings, not in the sketch).
