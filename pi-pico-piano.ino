@@ -533,11 +533,10 @@ void triggerVoice(uint8_t note, bool on) {
 
   if (g_mode == MODE_PIANO) {
     if (on) {
-      // No key velocity on the MT-68 matrix: fake it from hand height.
-      // Hand absent -> 92 (song-intro strike). Hand close -> up to ~115,
-      // hand far -> ~55. This also brightens the tone, like a real strike.
-      uint16_t mod = g_modQ15;
-      uint8_t vel = (mod > 1200) ? (uint8_t)(55 + ((mod * 60) >> 15)) : 92;
+      // Fixed strike velocity: the MT-68 matrix has no velocity sensing,
+      // and hand-height velocity made strikes randomly loud/bright.
+      // (The ToF hand still drives the sustain pedal in loop1().)
+      const uint8_t vel = 92;
       // CPU guard: each piano voice costs up to ~16 oscillators/sample.
       // Past ~3 active voices the 44.1 kHz budget overruns and the I2S
       // buffer drains (garbled/underrun audio), so cap partials on new

@@ -62,9 +62,10 @@ Onboard GP25 LED, GP23 WS2812B and GP24 USR button are **unused** by this sketch
   theremin anchored to the last keyed note, ±12 semitones by hand height, no
   scale snap), with a guitar-loop bed and `PianoRoom` at wet 3000 (Piano mode
   resets it to 3600). `PrisonerVoice.h` is v2.3: output defaults to 3/16 of v2 level.
-- Piano mode: the ToF hand height fakes key velocity (~55–115; 92 when hand
-  absent) and doubles as the sustain pedal (hand close = dampers up, with
-  hysteresis). Piano audio bypasses the global one-pole low-pass and goes
+- Piano mode: fixed strike velocity 92 (the ToF hand no longer affects
+  strike loudness/brightness); the hand still works as the sustain pedal
+  (hand close = dampers up, with hysteresis). Piano audio bypasses the
+  global one-pole low-pass and goes
   through `PianoRoom` instead.
 - Mode changes and boot are confirmed with short sine chimes on I2S; `MODE_MEOW`,
   `MODE_PIANO` and `MODE_PRISONER` on entry/exit clear ringing voices.
