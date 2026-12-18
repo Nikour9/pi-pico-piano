@@ -1,9 +1,13 @@
 // ============================================================================
-// PrisonerVoice.h v2.1 — Owlks / Prisoner instrument for RP2040
+// PrisonerVoice.h v2.2 — Owlks / Prisoner instrument for RP2040
 // v2.1: hardware gain-staging fix. v2 sustained RMS ~8800 (hand close)
 // vs 2764 for the reference recording: ~10 dB too hot into a small
 // speaker, which distorted even though digital clamp rarely engaged.
-// Output now defaults to 1/3 of v2. Loop bed scales with expression.
+// v2.2: output 1/4 of v2 (still a bit loud at 1/3 on hardware).
+// Free theremin is now anchored to the last keyed note: the hand
+// position at key release is neutral pitch, closer bends up and
+// farther bends down, +/-12 semitones by default. No scale snap,
+// so the base note is exactly the last key played.
 // Reverse-engineered from the Prisoner solo stem (41.8 s reference MP3),
 // not from theremin folklore. Measured properties of the reference:
 //   * Low register (G4-C5): sine + STRONG octave layer, H2/H1 = -4..-6 dB,
@@ -24,7 +28,8 @@
 // Interface mirrors MeowAltVoice / PianoVoice. Monophonic, legato.
 //   Keys = pitch + gate. VL53L0X hand = expression: closer hand swells
 //   volume, deepens vibrato, and lengthens glide (75 ms -> 300 ms) so the
-//   slow E5->D5 slide is playable. No keys = free theremin, hand = pitch.
+//   slow E5->D5 slide is playable. No keys = free theremin anchored
+//   to the last keyed note (see v2.2 note above).
 // Fixed-point audio path; float only in begin().
 // ============================================================================
 #pragma once
@@ -59,6 +64,10 @@ public:
 
   void noteOn(uint8_t note) {
     midiNote = note;
+    lastKeyNote_ = note;
+    hasLastKey_ = true;
+    freeActive_ = false;
+    freeAnchorValid_ = false;   // recaptured at next key release
     gate = true;
     targetPitchQ16_ = (int32_t)note << 16;
     if (!active) {
@@ -77,14 +86,37 @@ public:
     }
   }
 
-  void noteOff() { gate = false; }
-  void allOff() { gate = false; active = false; envQ15_ = 0; loopEnvQ15_ = 0; }
+  void noteOff() {
+    if (gate) {
+      // Anchor the free theremin to this note and to wherever the
+      // hand is right now: that hand position becomes neutral pitch.
+      // Neutral is clamped to the theremin activation threshold, so
+      // releasing with hand absent means the base note sounds as the
+      // hand first crosses the threshold, then bends up from there.
+      freeBasePitchQ16_ = (int32_t)lastKeyNote_ << 16;
+      freeNeutralHandQ15_ = handSmoothQ15_;
+      if (freeNeutralHandQ15_ < 10000) freeNeutralHandQ15_ = 10000;
+      if (freeNeutralHandQ15_ > 32767) freeNeutralHandQ15_ = 32767;
+      freeAnchorValid_ = true;
+    }
+    gate = false;
+  }
+  void allOff() {
+    gate = false; active = false; envQ15_ = 0; loopEnvQ15_ = 0;
+    freeActive_ = false; freeAnchorValid_ = false;
+    // lastKeyNote_ is kept: re-entering the mode still remembers it.
+  }
 
   void setHandQ15(uint16_t norm) { handQ15_ = norm; }
   void setFreeTheremin(bool enabled) { freeEnabled_ = enabled; }
-  // Output gain. Default 10923 = 1/3 of v2 level (see header note).
-  // 16384 = half of v2, 32767 = original v2 level.
+  // Output gain. Default 8192 = 1/4 of v2 level (see header note).
+  // 10923 = v2.1 level, 16384 = half of v2, 32767 = original v2.
   void setOutputGainQ15(uint16_t gain) { outputGainQ15_ = gain; }
+  // Free-theremin bend range each way from the last keyed note.
+  void setFreeThereminRangeSemitones(uint8_t semis) {
+    if (semis > 24) semis = 24;
+    freeRangeQ16_ = (int32_t)semis << 16;
+  }
   // Guitar-loop bed level, 0 = off. Default full (as measured).
   void setLoopLevelQ15(uint16_t level) { loopLevelQ15_ = level; }
 
@@ -152,7 +184,7 @@ private:
   int32_t  envQ15_ = 0, transientQ15_ = 0, sustainQ15_ = 32767;
   int32_t  loopEnvQ15_ = 0;
   uint16_t loopLevelQ15_ = 32767;
-  uint16_t outputGainQ15_ = 10923;   // 1/3: matches reference RMS
+  uint16_t outputGainQ15_ = 8192;    // 1/4 of v2: hardware trim
   int32_t  ampFund_ = 15500, ampOctave_ = 8000, ampH3_ = 250, ampH4_ = 80;
   int32_t  lp1_ = 0, lp2_ = 0;
   int32_t  filterAlphaQ15_ = 15000;
@@ -161,6 +193,12 @@ private:
   bool     freeEnabled_ = false;
   bool     freeActive_ = false;
   int16_t  freeInhibit_ = 0;
+  uint8_t  lastKeyNote_ = 69;        // A4 until a key is played
+  bool     hasLastKey_ = false;
+  bool     freeAnchorValid_ = false;
+  int32_t  freeBasePitchQ16_ = 69 << 16;
+  int32_t  freeNeutralHandQ15_ = 10000;
+  int32_t  freeRangeQ16_ = 12 << 16;
   uint8_t  blockCounter_ = 0;
   uint32_t noiseState_ = 0x2545F491u;
   int32_t  noiseLp_ = 0;
@@ -237,24 +275,58 @@ private:
     bool sounding;
     if (gate) {
       freeActive_ = false;
-      freeInhibit_ = 3300;   // ~1.2 s before free theremin may take over
+      freeInhibit_ = 1650;   // ~0.6 s before free theremin may take over
       sounding = true;
       gainTarget = 18000 + ((hand * 14767) >> 15);   // 55% .. 100%
-    } else if (freeEnabled_ && hand > 10000 && freeInhibit_ == 0) {
+    } else if (freeEnabled_ && freeInhibit_ == 0 &&
+               (hand > 10000 || (freeActive_ && hand > 2500))) {
+      // Hysteresis: starts at hand 10000 (~310 mm), keeps sounding
+      // down to 2500 (~393 mm) so downward bends can fade out.
+      if (!freeAnchorValid_) {
+        freeBasePitchQ16_ = (int32_t)lastKeyNote_ << 16;
+        freeNeutralHandQ15_ = 10000;
+        freeAnchorValid_ = true;
+      }
       if (!freeActive_) {
         freeActive_ = true;
-        active = true;
-        envQ15_ = 0;
-        transientQ15_ = 2500;
-        sustainQ15_ = 32767;
-        vibratoOnsetQ15_ = 13107;
-        currentPitchQ16_ = targetPitchQ16_;
+        if (!active) {
+          active = true;
+          envQ15_ = 0;
+          transientQ15_ = 0;
+          sustainQ15_ = 32767;
+          vibratoOnsetQ15_ = 13107;
+          currentPitchQ16_ = freeBasePitchQ16_;
+        }
+        // If the release tail is still sounding, keep its envelope
+        // and pitch: the theremin continues the keyed note instead
+        // of retriggering it.
       }
       sounding = true;
-      int32_t rawQ16 = (57 << 16) + (int32_t)(((int64_t)(hand - 10000) * (24 << 16)) / 22767);
-      int32_t snapped = nearestElegyNoteQ16(rawQ16);
-      targetPitchQ16_ = rawQ16 + (((snapped - rawQ16) * 21299) >> 15);
-      gainTarget = 9000 + ((hand * 22000) >> 15);
+      // Bend around the last keyed note. Hand at the neutral
+      // position (where it was at key release) = base note exactly.
+      // Closest hand = +range, hand fully away = -range. The two
+      // sides are scaled separately so both extremes are reachable
+      // wherever neutral was captured.
+      int32_t delta = hand - freeNeutralHandQ15_;
+      int32_t bendQ16;
+      if (delta >= 0) {
+        int32_t denom = 32767 - freeNeutralHandQ15_;
+        if (denom < 1) denom = 1;
+        bendQ16 = (int32_t)(((int64_t)delta * freeRangeQ16_) / denom);
+      } else {
+        int32_t denom = freeNeutralHandQ15_;
+        if (denom < 1) denom = 1;
+        bendQ16 = (int32_t)(((int64_t)delta * freeRangeQ16_) / denom);
+      }
+      targetPitchQ16_ = freeBasePitchQ16_ + bendQ16;
+      int32_t minPitch = (int32_t)baseMidi_ << 16;
+      int32_t maxPitch = (int32_t)(baseMidi_ + numKeys_ - 1) << 16;
+      if (targetPitchQ16_ < minPitch) targetPitchQ16_ = minPitch;
+      if (targetPitchQ16_ > maxPitch) targetPitchQ16_ = maxPitch;
+      // Softer than keyed playing, fades as the hand withdraws.
+      gainTarget = 4000 + (int32_t)(((int64_t)(hand - 2500) * 18000) / 30267);
+      if (gainTarget < 0) gainTarget = 0;
+      if (gainTarget > 22000) gainTarget = 22000;
     } else {
       freeActive_ = false;
       if (freeInhibit_ > 0) freeInhibit_--;
@@ -291,9 +363,11 @@ private:
     inc_ = pitchToInc(pitchQ16);
     incBase_ = pitchToInc(currentPitchQ16_ + driftCents * 655);
 
-    // Envelope: hard attack, two-stage release, sustain decay, transient.
+    // Envelope: hard keyed attack, slow theremin swell, two-stage
+    // release, sustain decay, transient.
     if (gainTarget > envQ15_) {
-      envQ15_ += (int32_t)(((int64_t)(gainTarget - envQ15_) * 2838) >> 15); // tau 4 ms
+      int32_t attackCoeff = freeActive_ ? 120 : 2838;  // tau ~100 ms / 4 ms
+      envQ15_ += (int32_t)(((int64_t)(gainTarget - envQ15_) * attackCoeff) >> 15);
     } else {
       int32_t coeff = (envQ15_ > 3000) ? 148 : 18;  // tau 80 ms, then 650 ms tail
       envQ15_ += (int32_t)(((int64_t)(gainTarget - envQ15_) * coeff) >> 15);
