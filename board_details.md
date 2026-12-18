@@ -41,7 +41,7 @@ Linux Environment Architecture
  * Development Environment: Arduino IDE 2.x (installed via AUR package arduino-ide-bin)
  * Core Framework: Earle F. Philhower, III arduino-pico core
 Host Permissions & Kernel Configuration
- * User Privileges: The user account (nicolas) belongs to the uucp group to access /dev/ttyACM* serial devices without requiring sudo.
+ * User Privileges: The user account belongs to the uucp group to access /dev/ttyACM* serial devices without requiring sudo.
  * Udev Rules: Device rules for Vendor ID 2e8a are active, covering both raw bootloader mode (2e8a:0003) and standard USB CDC ACM serial mode (2e8a:000a).
  * Serial Driver Activation: The kernel module for USB communication must be active in CachyOS:
    sudo modprobe cdc_acm
